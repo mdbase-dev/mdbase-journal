@@ -42,7 +42,9 @@ test("repeated reads isolate capture metadata and observe new, corrupt and remov
   const storage = memoryStorage(), drafts = new JournalDrafts(storage), draft = drafts.create("original");
   const key = "journal.native.note." + draft.id;
   const capture = {mutationId: crypto.randomUUID(), recordId: crypto.randomUUID(), body: "First", typeName: "entry", createdField: "date", path: "a.md", created: draft.created, account: "a", installation: "i"};
-  drafts.patch(draft.id, {path: capture.path, createAttempt: capture, body: "First"});
+  const written = drafts.patch(draft.id, {path: capture.path, createAttempt: {...capture}, body: "First"});
+  Object.assign(written.createAttempt!, {path: "changed-after-write.md"});
+  assert.deepEqual(drafts.get(draft.id)!.createAttempt, capture);
   Object.assign(drafts.get(draft.id)!.createAttempt!, {path: "tampered.md"});
   assert.deepEqual(drafts.get(draft.id)!.createAttempt, capture);
   const other = crypto.randomUUID();

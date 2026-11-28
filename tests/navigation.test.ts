@@ -100,6 +100,7 @@ test("large entry history keeps pagination bounded and date filtering can reach 
     assert.equal(list.childElementCount, 1);
     assert.equal(document.getElementById("entry-pagination")!.hidden, true);
     assert.equal(list.querySelector("small")!.textContent, "Page 1");
+    assert.equal(document.activeElement?.id, "entries-title", "a removed focused entry returns focus to the picker heading");
     list.querySelector("button")!.click();
     assert.equal(dialog.open, false);
     assert.equal(view.currentDraft().body, "Page 1");
@@ -117,7 +118,7 @@ test("date filtering uses local midnight and hides saved rows shadowed by a loca
   await f.records.settle(f.records.create({id: recordId, type: "collection-owned-entry", path: shadowed.path,
     frontmatter: {created: shadowed.created}, body: "Local copy"}));
   const rows = [
-    saved("next-day", end.getTime()), shadowed,
+    saved("next-day", end.getTime()), shadowed, saved("same-time", end.getTime() - 1),
     saved("midnight", start.getTime()), saved("previous-day", start.getTime() - 1),
   ];
   const lookup = mock.method(JournalData.prototype, "entries", async () => rows);
@@ -132,8 +133,8 @@ test("date filtering uses local midnight and hides saved rows shadowed by a loca
     document.getElementById("browse-button")!.click();
     date.value = "2025-04-06";
     date.dispatchEvent(new window.Event("input"));
-    for (let i = 0; i < 100 && summaries().length !== 2; i++) await new Promise(resolve => setTimeout(resolve, 5));
-    assert.deepEqual(summaries(), ["Local copy", "midnight.md"]);
+    for (let i = 0; i < 100 && summaries().length !== 3; i++) await new Promise(resolve => setTimeout(resolve, 5));
+    assert.deepEqual(summaries(), ["same-time.md", "Local copy", "midnight.md"]);
   } finally {view.dispose(); lookup.mock.restore(); window.close(); await f.fixture.close();}
 });
 
@@ -205,6 +206,33 @@ test("a late day lookup cannot replace a new page made while it was loading", as
     assert.equal(drafts.get(original)?.body, "Keep original text during lookup");
     assert.equal((window.document.getElementById("previous-day") as HTMLButtonElement).disabled, false);
   } finally {job.resolve([]); lookup.mock.restore(); view.dispose(); window.close(); h.close();}
+});
+
+test("opening the picker while a day change waits for the draft lock preserves the current page", async () => {
+  const h = await applicationFixture(), window = new JSDOM(html, {url: "https://journal.fixture/"}).window;
+  const requested = deferred<void>(), release = deferred<void>();
+  let hold = false;
+  const drafts = new JournalDrafts(memoryStorage(), undefined, async operation => {
+    if (hold) {requested.resolve(); await release.promise;}
+    return operation();
+  });
+  const view = await drafts.mutate(() => mountJournal(window.document, drafts, h.mdbase));
+  const {document} = window, dialog = document.querySelector<HTMLDialogElement>("#entries")!;
+  dialog.showModal = () => dialog.setAttribute("open", "");
+  const next = document.querySelector<HTMLButtonElement>("#next-day")!;
+  try {
+    const original = view.currentDraft().id;
+    hold = true;
+    next.click();
+    await requested.promise;
+    assert.equal(next.disabled, true);
+    document.getElementById("browse-button")!.click();
+    hold = false; release.resolve();
+    for (let i = 0; i < 100 && next.disabled; i++) await new Promise(resolve => setTimeout(resolve, 5));
+    assert.equal(next.disabled, false);
+    assert.equal(dialog.open, true);
+    assert.equal(view.currentDraft().id, original);
+  } finally {release.resolve(); view.dispose(); window.close(); h.close();}
 });
 
 test("a refused day lookup keeps the original page and re-enables navigation", async () => {

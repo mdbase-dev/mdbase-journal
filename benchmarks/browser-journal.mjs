@@ -23,7 +23,7 @@ async function assetsFor(directory) {
   ]);
 }
 const headAssets = await assetsFor(root);
-const browser = await chromium.launch({executablePath: process.env.JOURNAL_CHROMIUM_PATH});
+const browser = await chromium.launch({chromiumSandbox: true, executablePath: process.env.JOURNAL_CHROMIUM_PATH});
 async function open(options = {}, assets = headAssets) {
   const page = await browser.newPage({timezoneId: "UTC", reducedMotion: "reduce", ...options});
   await page.route("**/*", route => {
@@ -54,7 +54,7 @@ async function benchmark(base, startupOnly) {
             await page.reload();
             Object.assign(row, await page.evaluate(async size => {
               const fixture = await JournalFixture.start(size, false, true);
-              return {warmStartup: fixture.startup, previousDay: await fixture.previousDay()};
+              return {warmStartup: fixture.startup, previousDay: await fixture.previousDay(), returningPicker: await fixture.returningPicker()};
             }, size));
           }
           if (i) samples.get(revision.name).push(row);
@@ -71,23 +71,38 @@ async function benchmark(base, startupOnly) {
 }
 async function audit() {
   let failures = 0;
-  for (const width of [360, 1280]) for (const colorScheme of ["light", "dark"]) {
-    const options = {viewport: {width, height: 800}, colorScheme, hasTouch: width === 360};
+  for (const width of [360, 390, 1280]) for (const colorScheme of ["light", "dark"]) {
+    const mobile = width < 1280;
+    const options = {viewport: {width, height: width === 390 ? 844 : 800}, colorScheme, isMobile: mobile, hasTouch: mobile};
     const page = await open(options);
     async function scan(name) {
       const result = await page.evaluate(async () => {
         const scopes = [document.documentElement, ...document.querySelectorAll("dialog[open], dialog[open] .sheet")];
         const overflow = scopes.filter(el => el.scrollWidth > el.clientWidth + 1).map(el => el.id || el.tagName);
+        const scope = document.querySelector("dialog[open]") ?? document;
+        const undersized = matchMedia("(pointer: coarse)").matches
+          ? [...scope.querySelectorAll("button, input, select, a[href]")].filter(el => {
+            const {width, height} = el.getBoundingClientRect();
+            return width && height && (width < 44 || height < 44);
+          }).map(el => el.id || el.className || el.textContent.trim()) : [];
         const {violations} = await axe.run(document, {runOnly: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]});
-        return {overflow, violations: violations.map(v => [v.id, v.nodes.map(n => [n.target, n.failureSummary])])};
+        return {overflow, undersized, violations: violations.map(v => [v.id, v.nodes.map(n => [n.target, n.failureSummary])])};
       });
       console.log(width, colorScheme, name, JSON.stringify(result));
-      if (result.violations.length || result.overflow.length) failures++;
+      if (result.violations.length || result.overflow.length || result.undersized.length) failures++;
     }
     try {
       await page.evaluate(() => JournalFixture.start(10000).then(() => {}));
       await page.addScriptTag({path: require.resolve("axe-core/axe.min.js")});
+      assert.equal(await page.evaluate(() => matchMedia("(pointer: coarse)").matches), mobile);
       await scan("Today");
+      const switcher = page.locator("#collection-switcher button[aria-haspopup=dialog]").first();
+      await switcher.focus();
+      await page.keyboard.press("Enter");
+      await page.getByRole("dialog").waitFor();
+      await scan("Collection switcher");
+      await page.keyboard.press("Escape");
+      await page.waitForFunction(() => document.activeElement?.closest("#collection-switcher"));
       await page.locator("#browse-button").click();
       await page.locator("#entry-range").getByText("1–50 of 10000").waitFor();
       assert.equal(await page.evaluate(() => document.activeElement.id), "entries-title");
@@ -102,6 +117,11 @@ async function audit() {
         const list = button.parentElement.getBoundingClientRect();
         return document.activeElement === button && row.bottom > list.top && row.top < list.bottom;
       }), "keyboard navigation must reveal the last row");
+      await page.locator("#entry-date").evaluate(input => {
+        input.value = "2010-01-01";
+        input.dispatchEvent(new Event("input"));
+      });
+      assert.equal(await page.evaluate(() => document.activeElement.id), "entries-title");
       await page.keyboard.press("Escape");
       // Let the native dialog close event and any app focus handler finish.
       await page.waitForFunction(() => !document.querySelector("#entries").open);
@@ -123,7 +143,7 @@ async function audit() {
         const end = page.getBoundingClientRect().bottom - parseFloat(style.paddingBottom);
         return end <= document.querySelector("body > footer").getBoundingClientRect().top && end > document.querySelector("body > header").getBoundingClientRect().bottom;
       });
-      if (width === 360) {
+      if (mobile) {
         const visible = await page.evaluate(() => ["header", ".context", "#menu-button"].every(selector =>
           Number(getComputedStyle(document.querySelector(selector)).opacity) === 1));
         if (!visible) {console.error("Touch navigation faded while typing", colorScheme); failures++;}

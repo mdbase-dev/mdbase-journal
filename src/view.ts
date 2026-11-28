@@ -116,6 +116,7 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
   const entryPagination = element("entry-pagination"), entryRange = element("entry-range");
   const newerEntries = element<HTMLButtonElement>("newer-entries"), olderEntries = element<HTMLButtonElement>("older-entries");
   let entryLabel: Intl.DateTimeFormat | undefined;
+  let pageLabel: Intl.DateTimeFormat | undefined;
   let entries: JournalEntry[] = [];
   let entryPage = 0;
   let entriesProblem: string | null = null;
@@ -125,7 +126,7 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
   const listen = (target: EventTarget, name: string, handler: EventListener) => target.addEventListener(name, handler, {signal: caller.signal});
   const snapshot = (): MdbaseSnapshot | null => mdbase?.getSnapshot() ?? null;
   // Shared collection UI. Without an SDK (a writing-only build) neither is mounted.
-  const switcher = mdbase ? mountCollectionUi(switcherHost, {part: "switcher", variant: "compact", mdbase, app}) : null;
+  let switcher: MountedCollectionUi | null = null;
   let panel: MountedCollectionUi | null = null;
   if (!mdbase) element("collection-row").hidden = true;
   /** Only a genuine recovery (an original write whose outcome is unknown) offers
@@ -146,8 +147,8 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
   /** Only a storage refusal is reported as one. Anything else (a connection
    * change that failed part way, say) leaves the stored text untouched, so it
    * must not claim the text is at risk, and is logged for diagnosis. */
-  function transaction(operation: () => void): void {
-    void drafts.mutate(operation).catch(error => {
+  function transaction(operation: () => void): Promise<void> {
+    return drafts.mutate(operation).catch(error => {
       if (disposed) return;
       if (error instanceof DraftPersistenceError) problem = error.message;
       else {
@@ -223,9 +224,18 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     page.value = current.body;
     fit();
     document.body.classList.remove("quiet");
-    element("when").textContent = new Date(current.createdMs).toLocaleString(undefined, {weekday: "long", month: "long", day: "numeric", hour: "numeric", minute: "2-digit"});
+    pageLabel ??= new Intl.DateTimeFormat(undefined, {weekday: "long", month: "long", day: "numeric", hour: "numeric", minute: "2-digit"});
+    const created = new Date(current.createdMs);
+    element("when").textContent = Number.isNaN(created.getTime()) ? created.toString() : pageLabel.format(created);
+  }
+  let renderQueued = false;
+  function scheduleRender(): void {
+    if (renderQueued) return;
+    renderQueued = true;
+    queueMicrotask(() => {if (renderQueued) render();});
   }
   function render(): void {
+    renderQueued = false;
     if (disposed) return;
     opens?.retain(current.id);
     if (!memoryOnly && !pendingInputs) {
@@ -254,12 +264,11 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     element("start-new-after-deletion").hidden = !current.deletedElsewhere;
     element("use-saved-version").hidden = !!current.deletedElsewhere;
     element<HTMLButtonElement>("use-saved-version").disabled = !!current.deletedElsewhere || current.reviewRequired === true && !data;
-    document.body.classList.toggle("typing", !!current.body.trim());
     const state = snapshot();
     const phase = state?.phase ?? null;
     const name = phase && "collection" in phase ? phase.collection.displayName :
       phase && "displayName" in phase && phase.displayName ? phase.displayName : "your collection";
-    const record = data?.snapshot(current.id);
+    const record = observed;
     let unresolved: JournalDraft[] = [];
     try {
       const localDrafts = drafts.list();
@@ -304,13 +313,15 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
       data ? "On this device" : "On this device. Sign in to save.";
     const warning = state?.saveWarning ? describeError(state.saveWarning) : null;
     if (warning) tone = "alert";
-    status.textContent = warning ? `${message} · ${warning.message}` : message;
+    const statusMessage = warning ? `${message} · ${warning.message}` : message;
+    // Updating identical text can announce the same live status on every edit.
+    if (status.textContent !== statusMessage) status.textContent = statusMessage;
     const statusButton = element("status-button");
     statusButton.classList.toggle("routine", tone === "routine");
     statusButton.classList.toggle("notice", tone === "notice");
     element("dot").className = tone === "alert" ? "dot pending" : message === "Saved" ? "dot saved" : "dot";
     // The footer truncates; the full explanation is also in settings.
-    status.title = catalogProblem && message === catalogProblem.title ? `${message}. ${catalogProblem.detail}` : status.textContent;
+    status.title = catalogProblem && message === catalogProblem.title ? `${message}. ${catalogProblem.detail}` : statusMessage;
     status.setAttribute("role", problem ? "alert" : "status");
     // The button's own name: what pressing it does, then the current status.
     statusButton.setAttribute("aria-label", `${problem && data ? "Save again" : "Journal settings"}. ${message}`);
@@ -342,12 +353,13 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     }));
     // The header switcher appears once signed in; signing in starts in settings.
     switcherHost.hidden = !phase || ["starting", "signed_out", "unavailable", "closed"].includes(phase.kind);
-    const option = (label: string, value: string) => {const item = document.createElement("option"); item.textContent = label; item.value = value; return item;};
-    typeChoice.replaceChildren(option("Choose a type…", ""), ...types.map(item => option(item.name, item.name)));
+    if (typeChoice.options.length !== types.length + 1 || types.some((item, index) => typeChoice.options[index + 1]?.value !== item.name)) {
+      const option = (label: string, value: string) => {const item = document.createElement("option"); item.textContent = label; item.value = value; return item;};
+      typeChoice.replaceChildren(option("Choose a type…", ""), ...types.map(item => option(item.name, item.name)));
+    }
     typeChoice.value = type?.name ?? "";
     element("type-row").hidden = types.length < 2;
-    element("new-button").hidden = !hasDraftContent(current) || !!current.deletedElsewhere;
-    element("undo-button").hidden = !undoId;
+    if (!switcherHost.hidden && mdbase && !switcher) switcher = mountCollectionUi(switcherHost, {part: "switcher", variant: "compact", mdbase, app});
     const retryCurrent = recovering(current.id), retryElement = element<HTMLButtonElement>("retry-button");
     retryElement.hidden = !retryCurrent; retryButton(retryElement, current.id);
     document.body.classList.toggle("retry", retryCurrent);
@@ -380,8 +392,13 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     const noticeElement = element("setup-conflict-notice");
     noticeElement.hidden = !setupConflictNotice || !!setupConflict;
     noticeElement.textContent = setupConflictNotice ?? "";
+    renderWriting();
+  }
+  function renderWriting(): void {
+    document.body.classList.toggle("typing", !!current.body.trim());
     document.body.classList.toggle("undo", !!undoId);
-    element("keys").textContent = /Mac|iPhone|iPad/.test(document.defaultView?.navigator.platform ?? "") ? "⌘↩" : "Ctrl+↩";
+    element("new-button").hidden = !hasDraftContent(current) || !!current.deletedElsewhere;
+    element("undo-button").hidden = !undoId;
     if (current.body !== countedBody) {
       countedBody = current.body;
       // A newline is a word boundary in both counters. While writing the last
@@ -417,8 +434,8 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     try {current = drafts.patch(previous.id, {finished: false}); unpersistedDraft = false; clearUndo(); renderPage(); render(); page.focus();}
     catch {problem = "Keep this page open: Journal cannot restore the previous draft safely."; render();}
   });}
-  function restoreDraft(id: string, onSelected?: () => void): void {transaction(() => {
-    if (disposed || memoryOnly) return;
+  function restoreDraft(id: string, onSelected?: () => void, canSelect?: () => boolean): Promise<void> {return transaction(() => {
+    if (disposed || memoryOnly || canSelect && !canSelect()) return;
     try {
       const earlier = drafts.get(id);
       if (!earlier) throw new DraftPersistenceError();
@@ -437,12 +454,23 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     const saved = bounds ? history.slice(firstOlderThan(history, end), firstOlderThan(history, start)) : history;
     if (!local.length) return saved;
     const localRecordIds = new Set(local.map(draft => draft.recordId));
-    const rows: PickerEntry[] = saved.filter(entry => !localRecordIds.has(entry.id));
-    for (const draft of local) {
-      if (draft.createdMs < start || draft.createdMs >= end) continue;
+    const rows: PickerEntry[] = [];
+    let savedIndex = 0;
+    function appendSaved(until: number): void {
+      while (savedIndex < until) {
+        const entry = saved[savedIndex++]!;
+        if (!localRecordIds.has(entry.id)) rows.push(entry);
+      }
+    }
+    // The saved list is already ordered. Locate each draft's insertion point
+    // without reading every saved timestamp. Saved entries win timestamp ties.
+    const matching = local.filter(draft => draft.createdMs >= start && draft.createdMs < end);
+    for (const draft of matching.sort((a, b) => b.createdMs - a.createdMs)) {
+      appendSaved(firstOlderThan(saved, draft.createdMs));
       rows.push({id: draft.id, created: draft.created, createdMs: draft.createdMs, path: draft.path ?? "", draft});
     }
-    return rows.sort((a, b) => b.createdMs - a.createdMs);
+    appendSaved(saved.length);
+    return rows;
   }
   let displayedRows: PickerEntry[] = [];
   let displayedMemoryOnly: boolean | null = null;
@@ -478,12 +506,12 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
       const button = document.createElement("button"); button.type = "button";
       button.dataset.entryId = entry.id;
       if (entry.id === focusedId) refocus = button;
-      const date = document.createElement("span"), summary = document.createElement("small");
+      const summary = document.createElement("small");
       entryLabel ??= new Intl.DateTimeFormat(undefined, {weekday: "short", month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit"});
-      date.textContent = entryLabel.format(entry.createdMs);
+      button.textContent = entryLabel.format(entry.createdMs);
       summary.textContent = draft?.body.trim().slice(0, 100).split("\n")[0] || entry.path.split("/").pop() || "Journal entry";
       if (draft?.deletedElsewhere) summary.textContent = `Deleted elsewhere · ${summary.textContent || "Your text stays on this device"}`;
-      button.append(date, summary); button.disabled = memoryOnly;
+      button.append(summary); button.disabled = memoryOnly;
       button.onclick = () => {
         if (draft) {restoreDraft(draft.id, closeEntries); return;}
         const owned = data;
@@ -496,7 +524,7 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
       };
       return button;
     }));
-    refocus?.focus({preventScroll: true});
+    if (focusedId) (refocus ?? element("entries-title")).focus({preventScroll: true});
   }
   function browse(): void {
     entryDate.value = ""; entryPage = 0; entriesProblem = null; entriesLoading = !!data;
@@ -513,13 +541,15 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     if (entriesDialog.open) return;
     displayedRows = []; displayedMemoryOnly = null; entryList.replaceChildren();
   });
-  function startOnDate(date: Date, onSelected?: () => void): void {transaction(() => {
-    if (memoryOnly || !Number.isFinite(date.getTime())) return;
+  function startOnDate(date: Date, onSelected?: () => void, canSelect?: () => boolean): Promise<void> {return transaction(() => {
+    if (disposed || memoryOnly || !Number.isFinite(date.getTime()) || canSelect && !canSelect()) return;
     try {
       const next = drafts.blank(snapshot()?.selectedCollectionId ?? null, date);
       if (hasDraftContent(current)) drafts.patch(current.id, {finished: true, touchedMs: Date.now()});
       current = next; unpersistedDraft = true;
-      clearUndo(); problem = null; renderPage(); render(); onSelected?.(); page.focus();
+      clearUndo(); problem = null; renderPage(); render(); onSelected?.();
+      // A fresh, empty page already fits the viewport.
+      page.focus({preventScroll: true});
     } catch {problem = "Keep this page open: Journal cannot preserve its text on this device."; render();}
   });}
   let navigatingDay = false;
@@ -546,16 +576,18 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
           // local draft can still be resumed by its original identity.
           const cached = visibleEntries(destination, drafts.list(), [])[0]?.draft;
           if (!cached) throw error;
-          restoreDraft(cached.id);
+          await restoreDraft(cached.id, undefined, stillCurrent);
           return;
         }
       }
       const row = visibleEntries(destination, drafts.list())[0];
+      let transition: Promise<void>;
       if (row) {
         const earlier = row.draft ?? await owned?.resume(row);
         if (!stillCurrent() || !earlier) return;
-        restoreDraft(earlier.id);
-      } else startOnDate(date);
+        transition = restoreDraft(earlier.id, undefined, stillCurrent);
+      } else transition = startOnDate(date, undefined, stillCurrent);
+      if (owned) await transition;
     } catch {
       if (stillCurrent()) {problem = "This day could not be opened. Your current page is unchanged."; render();}
     } finally {
@@ -680,8 +712,8 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
           return refreshing;
         };
         refreshEntries = () => refresh(false);
-        opens = new DraftOpens(owned, drafts, () => !disposed && data === owned && owned.connection.isCurrent(), render, document.defaultView?.navigator.locks);
-        unlistenData = owned.subscribe(render);
+        opens = new DraftOpens(owned, drafts, () => !disposed && data === owned && owned.connection.isCurrent(), scheduleRender, document.defaultView?.navigator.locks);
+        unlistenData = owned.subscribe(scheduleRender);
         // Entry types come from the collection's catalog. Until they load, notes
         // stay on this device; a failed read is retried when the collection
         // changes (for example after its type is repaired) or its status does.
@@ -754,7 +786,11 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
       problem = error instanceof Error ? error.message : "Keep this page open: Journal cannot preserve its text on this device.";
     }).finally(() => {pendingInputs--; if (previewDraft !== current && !pendingInputs) previewDraft = null; render();});
     fit();
-    document.body.classList.toggle("quiet", !!body.trim()); render();
+    document.body.classList.toggle("quiet", !!body.trim());
+    renderWriting();
+    // Keep the writing controls current even while the draft lock is busy.
+    // Reconcile the rest of the view once before paint for a burst of inputs.
+    scheduleRender();
     scheduleCaret();
   });
   // The keyboard opening shrinks the visual viewport after focus moves to the page.
@@ -857,6 +893,7 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     applyTheme(); render();
   });
   for (const name of ["pointermove", "wheel", "touchmove", "focusin"]) listen(document, name, () => document.body.classList.remove("quiet"));
+  element("keys").textContent = /Mac|iPhone|iPad/.test(document.defaultView?.navigator.platform ?? "") ? "⌘↩" : "Ctrl+↩";
   applyTheme();
   const unlistenApp = mdbase?.subscribe(() => transaction(changed)) ?? (() => {});
   if (document.defaultView) for (const name of ["online", "offline"]) listen(document.defaultView, name, render);

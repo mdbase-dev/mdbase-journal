@@ -26,9 +26,29 @@ test("saved entries span bounded SDK pages and sort newest first across them", a
       frontmatter: {created: new Date(Date.UTC(2026, 0, 1) + index).toISOString()},
     }).id);
     const entries = await data.entries(types);
-    assert.deepEqual(entries.map(entry => entry.id), ids.reverse());
+    const newestFirst = ids.slice().reverse();
+    assert.deepEqual(entries.map(entry => entry.id), newestFirst);
     assert.ok(query.mock.calls.some(call => call.arguments[0].cursor), "must follow an SDK continuation");
+    // Removing the only row of the final SDK page leaves the preceding projection identical.
+    h.replica.deleteElsewhere(ids.at(-1)!);
+    assert.deepEqual((await data.entries(types)).map(entry => entry.id), newestFirst.slice(1));
+    assert.deepEqual(await data.entries([{name: "absent-type", createdField: "created"}]), []);
   } finally {query.mock.restore(); data.release(); await h.fixture.close();}
+});
+test("handing a checkpointed edit to the open lease writes its body once", async () => {
+  const h = await applicationFixture(), storage = memoryStorage(), drafts = new JournalDrafts(storage);
+  const data = new JournalData(h.connection, drafts);
+  try {
+    const draft = drafts.put({...drafts.blank(h.connection.id), body: "Seed", path: "journal/seed.md"});
+    const lease = await data.open(draft.id, journalEntryTypes(catalog())[0]!);
+    const shown = lease.session.getSnapshot();
+    const writes = mock.method(storage, "setItem");
+    drafts.updateBody(drafts.get(draft.id)!, "Seed plus typing", draft.path);
+    await data.setBody(draft.id, "Seed plus typing", {body: shown.body, revision: shown.record.revision});
+    assert.equal(writes.mock.callCount(), 1);
+    assert.equal(lease.session.getSnapshot().body, "Seed plus typing");
+    assert.equal(drafts.get(draft.id)?.body, "Seed plus typing");
+  } finally {data.release(); await h.fixture.close();}
 });
 test("real SDK create pins original IDs, then edits through the same record lease", async () => {
   const h = await applicationFixture();
@@ -411,7 +431,8 @@ test("history timestamps agree with Date.parse across month ends, offsets and ot
     const dates = [
       "0000-02-01T00:00:00.001Z", "0099-02-10T23:59:59Z", "1999-12-28T23:59:59.999-11:30",
       "2000-01-01T00:01:02+14:00", "2000-02-29T12:00:00.123Z", "2001-02-29T12:00:00Z",
-      "2025-04-01T23:59:59.001+05:45", "2025-04-06T01:30:00+11:00", "2025-04-06T01:30:00+10:00",
+      "2025-01-31T23:59:59.999Z", "2025-02-30T23:59:59.999Z", "2025-04-31T23:59:59.999Z",
+      "2025-02-29T12:00:00.000Z", "2025-03-01T00:00:00.000Z", "2025-04-01T23:59:59.001+05:45", "2025-04-06T01:30:00+11:00", "2025-04-06T01:30:00+10:00",
       "2025-04-06T01:30:00.5Z", "2025-04-06T01:30:00", "2025-04-06", "2025-04-10T24:00:00Z",
       "+010000-01-01T00:00:00.000Z", "2025-04-00T01:30:00Z", "2025-13-10T00:00:00Z", "invalid",
       ...Array.from({length: 500}, (_, i) => new Date(Date.UTC(2025, 3, 1, 0, 0, i)).toISOString()),
@@ -424,6 +445,9 @@ test("history timestamps agree with Date.parse across month ends, offsets and ot
     assert.deepEqual(entries.map(entry => entry.createdMs), expected);
     for (const entry of entries) assert.equal(entry.createdMs, Date.parse(entry.created));
     const oldest = entries.at(-1)!, newest = entries[0]!;
+    const intact = await data.entries(types);
+    intact.reverse();
+    assert.deepEqual((await data.entries(types)).map(entry => entry.createdMs), expected);
     h.replica.renameElsewhere(oldest.id, "journal/renamed.md");
     h.replica.editElsewhere(oldest.id, {frontmatter: {created: "2030-01-01T00:00:00.000Z"}});
     h.replica.deleteElsewhere(newest.id);

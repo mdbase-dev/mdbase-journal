@@ -64,7 +64,15 @@ export async function start(size, recovery = false, returning = false) {
     await until(() => view.currentDraft().created.startsWith("2009-12-31"));
     return performance.now() - before;
   }
-  return {startup, initialHydration, previousDay, async sample() {
+  async function returningPicker() {
+    if (!drafts.list().some(draft => draft.recordId === pastId && draft.savedBody === editedBody)) throw Error("Missing confirmed local copy");
+    const before = performance.now();
+    el("browse-button").click();
+    await until(() => el("entry-range").textContent === '1–50 of ' + size && !el("entries-status").textContent);
+    el("entry-list").getBoundingClientRect();
+    return performance.now() - before;
+  }
+  return {startup, initialHydration, previousDay, returningPicker, async sample() {
     const data = new JournalData(mdbase.connection(client.collection), drafts);
     const h = performance.now();
     const history = await data.entries([{name: type, createdField: "created"}]);
@@ -77,6 +85,12 @@ export async function start(size, recovery = false, returning = false) {
     const picker = performance.now() - t;
     el("entry-list").getBoundingClientRect();
     const pickerLayout = performance.now() - t;
+    const list = el("entry-list");
+    const scrollStart = performance.now();
+    list.scrollTop = list.scrollHeight;
+    const lastRow = list.lastElementChild.getBoundingClientRect(), viewport = list.getBoundingClientRect();
+    if (list.scrollTop === 0 || lastRow.bottom <= viewport.top || lastRow.top >= viewport.bottom) throw Error("Last row not visible");
+    const scrollLayout = performance.now() - scrollStart;
     const p = performance.now();
     el("older-entries").click();
     if (el("entry-range").textContent !== '51–100 of ' + size) throw Error("Wrong page");
@@ -118,6 +132,6 @@ export async function start(size, recovery = false, returning = false) {
     await until(() => JSON.parse(localStorage.getItem(key))?.body === editedBody);
     const checkpoint = performance.now() - startBurst;
     await until(() => view.currentDraft().savedBody === editedBody && el("status").textContent === "Saved");
-    return {hydrate, picker, pickerLayout, paginate, filter, filterLayout, changeDates, largeOpen, typing, autosave, burstInput, checkpoint, burstSave: performance.now() - startBurst, burstFrame: await presented};
+    return {hydrate, picker, pickerLayout, scrollLayout, paginate, filter, filterLayout, changeDates, largeOpen, typing, autosave, burstInput, checkpoint, burstSave: performance.now() - startBurst, burstFrame: await presented};
   }};
 }
