@@ -1,7 +1,7 @@
 import {describeDiagnostic, describeError, type Mdbase, type MdbaseSnapshot} from "@mdbase-dev/sdk";
 import {mountCollectionUi, type MountedCollectionUi} from "@mdbase-dev/ui/collections";
 import {journalConnection} from "./application.js";
-import {DraftConflictError, DraftPersistenceError, draftRevision, hasDraftContent, JournalDrafts, notePath, type JournalDraft} from "./drafts.js";
+import {DraftConflictError, DraftPersistenceError, hasDraftContent, JournalDrafts, notePath, type JournalDraft} from "./drafts.js";
 import {DELETED_ENTRY_NOTICE, JournalCatalogError, JournalData, type JournalEntry, type JournalEntryType} from "./journal-data.js";
 import {DraftOpens} from "./draft-opens.js";
 import {connectionNotice, connectionNoticeLabels} from "./connection-notice.js";
@@ -61,6 +61,7 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
   };
   const page = element<HTMLTextAreaElement>("page");
   const menu = element<HTMLDialogElement>("menu");
+  const conflictText = element("draft-conflict").querySelector("p")!;
   const copyFeedback = element("deleted-copy-feedback");
   const typeChoice = element<HTMLSelectElement>("entry-type");
   const status = element("status");
@@ -210,6 +211,12 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
   function countWords(text: string): number {
     if (!text) return 0;
     if (typeof Intl.Segmenter !== "function") return text.match(/\S+/g)?.length ?? 0;
+    // For plain ASCII words separated by whitespace or sentence endings,
+    // the Unicode word boundaries are unambiguous. Joined punctuation,
+    // non-ASCII scripts and other text still use the locale segmenter.
+    if (!/[^a-zA-Z0-9.,!? \t\n\r]|[a-zA-Z0-9][.,][a-zA-Z0-9]/.test(text)) {
+      return text.match(/[a-zA-Z0-9]+/g)?.length ?? 0;
+    }
     segmenter ??= new Intl.Segmenter(undefined, {granularity: "word"});
     let words = 0;
     for (const part of segmenter.segment(text)) if (part.isWordLike) words++;
@@ -257,7 +264,8 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     if (observed && observed.body === page.value) displayedRecordRevision = observed.record.revision;
     element("draft-conflict").hidden = !(conflicted || current.reviewRequired || observed?.state === "conflict" || current.deletedElsewhere);
     element("draft-conflict").setAttribute("aria-label", current.deletedElsewhere ? "Deleted entry" : "Conflicting note");
-    element("draft-conflict").querySelector("p")!.textContent = current.deletedElsewhere ? DELETED_ENTRY_NOTICE : "This note changed elsewhere. Copy your text before using the saved version.";
+    const conflictMessage = current.deletedElsewhere ? DELETED_ENTRY_NOTICE : "This note changed elsewhere. Copy your text before using the saved version.";
+    if (conflictText.textContent !== conflictMessage) conflictText.textContent = conflictMessage;
     if (!current.deletedElsewhere) deletedCopyFeedback = "";
     copyFeedback.hidden = !deletedCopyFeedback;
     if (copyFeedback.textContent !== deletedCopyFeedback) copyFeedback.textContent = deletedCopyFeedback;
@@ -394,11 +402,14 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     noticeElement.textContent = setupConflictNotice ?? "";
     renderWriting();
   }
+  const wordCount = element("word-count");
+  const newButton = element("new-button"), undoButton = element("undo-button");
   function renderWriting(): void {
     document.body.classList.toggle("typing", !!current.body.trim());
     document.body.classList.toggle("undo", !!undoId);
-    element("new-button").hidden = !hasDraftContent(current) || !!current.deletedElsewhere;
-    element("undo-button").hidden = !undoId;
+    const hideNew = !hasDraftContent(current) || !!current.deletedElsewhere;
+    if (newButton.hidden !== hideNew) newButton.hidden = hideNew;
+    if (undoButton.hidden !== !undoId) undoButton.hidden = !undoId;
     if (current.body !== countedBody) {
       countedBody = current.body;
       // A newline is a word boundary in both counters. While writing the last
@@ -410,8 +421,9 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
         countedLines = lines;
       }
       const words = wordsInLines + countWords(current.body.slice(tail));
-      element("word-count").textContent = `${words} word${words === 1 ? "" : "s"}`;
-      element("word-count").hidden = words === 0;
+      const label = `${words} word${words === 1 ? "" : "s"}`;
+      if (wordCount.textContent !== label) wordCount.textContent = label;
+      if (wordCount.hidden !== (words === 0)) wordCount.hidden = words === 0;
     }
   }
   function newPage(): void {transaction(() => {
@@ -441,9 +453,11 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
       if (!earlier) throw new DraftPersistenceError();
       if (hasDraftContent(current)) drafts.patch(current.id, {finished: true, touchedMs: Date.now()});
       current = drafts.patch(id, {finished: false, touchedMs: Date.now()}); unpersistedDraft = false;
-      clearUndo(); problem = null; renderPage(); save();
-      if (current.id === id) onSelected?.();
-      page.focus();
+      clearUndo(); problem = null;
+      renderPage();
+      onSelected?.();
+      page.focus({preventScroll: true});
+      save();
     } catch {problem = "Keep this page open: Journal cannot restore the earlier text safely."; render();}
   });}
   function visibleEntries(bounds: [number, number] | null, localDrafts: readonly JournalDraft[], history = entries): PickerEntry[] {
@@ -494,7 +508,7 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     const visible = rows.slice(first, last);
     if (displayedMemoryOnly === memoryOnly && displayedRows.length === visible.length && visible.every((entry, i) => {
       const previous = displayedRows[i]!;
-      return previous.id === entry.id && previous.path === entry.path && previous.created === entry.created && previous.createdMs === entry.createdMs &&
+      return previous === entry || previous.id === entry.id && previous.path === entry.path && previous.created === entry.created && previous.createdMs === entry.createdMs &&
         previous.draft?.body === entry.draft?.body && previous.draft?.deletedElsewhere === entry.draft?.deletedElsewhere;
     })) return;
     displayedRows = visible;
@@ -528,10 +542,9 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
   }
   function browse(): void {
     entryDate.value = ""; entryPage = 0; entriesProblem = null; entriesLoading = !!data;
-    // Let the native dialog establish modality and focus its heading before
-    // laying out a page of rows. Both updates finish in the same task.
     if (!entriesDialog.open) entriesDialog.showModal();
-    entryList.scrollTop = 0; renderEntries();
+    entryList.scrollTop = 0;
+    renderEntries();
     // The ready connection can arrive before its catalog. Its completion below
     // refreshes this sheet; never mistake that interval for an empty journal.
     if (types.length) void refreshEntries?.();
@@ -599,12 +612,16 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
   listen(element("browse-button"), "click", () => browse());
   listen(element("previous-day"), "click", () => {void adjacentDay(-1);});
   listen(element("next-day"), "click", () => {void adjacentDay(1);});
-  listen(entryDate, "input", () => {entryPage = 0; renderEntries(); entryList.scrollTop = 0;});
+  listen(entryDate, "input", () => {
+    entryPage = 0;
+    renderEntries();
+    entryList.scrollTop = 0;
+  });
   function moveEntryPage(offset: number): void {
     entryPage += offset;
     entryList.scrollTop = 0;
     renderEntries();
-    entryList.querySelector("button")?.focus();
+    entryList.querySelector("button")?.focus({preventScroll: true});
   }
   listen(newerEntries, "click", () => moveEntryPage(-1));
   listen(olderEntries, "click", () => moveEntryPage(1));
@@ -612,13 +629,13 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
   listen(element("write-date"), "click", () => {
     startOnDate(entryDate.value ? new Date(`${entryDate.value}T12:00:00`) : new Date(), closeEntries);
   });
-  function save(): void {
+  function save(updateView = render): void {
     const owned = data, selectedType = type ?? undefined, queue = opens;
-    if (!owned || !queue || disposed || memoryOnly) {render(); return;}
+    if (!owned || !queue || disposed || memoryOnly) {updateView(); return;}
     try {
       for (const draft of drafts.list()) queue.request(draft.id, selectedType, draft.id === current.id, edited.has(draft.id));
     } catch {problem = "Keep this page open: Journal cannot read its drafts on this device.";}
-    render();
+    updateView();
   }
   function inspectSetupPlan(collectionId: string): void {
     if (!mdbase || disposed) return;
@@ -737,7 +754,7 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
           });
         };
         // A status push (back online, pending writes settled) is when a failed open can succeed.
-        unlistenStatus = next.records.onStatus(() => {save(); loadTypes(); void refresh();});
+        unlistenStatus = next.records.onStatus(() => {save(scheduleRender); loadTypes(); void refresh();});
         const watch = next.records.watchChanges(() => {loadTypes(); void refresh();});
         unlistenEntries = watch;
         void watch.ready.catch(() => {/* Next status change or browsing retries the read. */});
@@ -767,11 +784,10 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     current = previewDraft = {...metadata, body};
     pendingInputs++;
     void drafts.mutate(() => {
-      if (!drafts.get(base.id) && !wasUnpersisted) throw new DraftPersistenceError();
       // A burst can queue several edits before storage runs. Validate against
       // the preceding displayed body, including when its write was refused.
-      const expected = baseIsPreview ? {...base, revision: draftRevision(base.body)} : base;
-      const value = drafts.updateBody(expected, body, base.path ?? (body.trim() ? notePath(new Date(base.createdMs), folder, base.id) : null));
+      const expected = baseIsPreview ? {...base, revision: drafts.revision(base.body)} : base;
+      const value = drafts.updateBody(expected, body, base.path ?? (body.trim() ? notePath(new Date(base.createdMs), folder, base.id) : null), !wasUnpersisted);
       edited.add(base.id);
       if (current.id === base.id && epoch === inputEpoch) {current = value; memoryOnly = false; unpersistedDraft = false; problem = null;}
       if (owned === data && owned?.snapshot(base.id)) {
@@ -956,7 +972,7 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
   }
   renderPage();
   if (mdbase) changed(); else render();
-  return {currentDraft: () => current === previewDraft ? {...current, revision: draftRevision(current.body)} : current, newPage, undoNewPage, dispose() {
+  return {currentDraft: () => current === previewDraft ? {...current, revision: drafts.revision(current.body)} : current, newPage, undoNewPage, dispose() {
     if (disposed) return;
     if (caretFrame !== undefined) document.defaultView?.cancelAnimationFrame(caretFrame);
     disposed = true; caller.abort(); setupConflictController?.abort(); setupConflictController = null; clearUndo(); unlistenApp(); unlistenData?.(); unlistenStatus?.(); unlistenEntries?.(); opens?.dispose(); data?.release();

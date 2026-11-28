@@ -79,7 +79,7 @@ export class JournalDrafts {
   private locked = false;
   // Metadata-only writes keep the same text revision.
   private lastBodyRevision: {body: string; revision: string} | null = null;
-  private revision(body: string): string {
+  revision(body: string): string {
     if (this.lastBodyRevision?.body !== body) this.lastBodyRevision = {body, revision: draftRevision(body)};
     return this.lastBodyRevision.revision;
   }
@@ -143,8 +143,11 @@ export class JournalDrafts {
   }
   put(draft: JournalDraft): JournalDraft {
     this.requireLock();
+    return this.write(draft, this.get(draft.id));
+  }
+  // Callers hold the origin lock from the original read through readback.
+  private write(draft: JournalDraft, existing: JournalDraft | null): JournalDraft {
     if (!validDraft(draft)) throw new DraftPersistenceError();
-    const existing = this.get(draft.id);
     if (existing && existing.revision !== draft.revision) throw new DraftConflictError();
     const next = {...draft, revision: this.revision(draft.body)};
     const bytes = JSON.stringify(next);
@@ -160,11 +163,12 @@ export class JournalDrafts {
   }
   /** Change only text against the displayed base. Retain newer save metadata,
    * original creation identities and destination, never stale UI metadata. */
-  updateBody(base: JournalDraft, body: string, path: string | null): JournalDraft {
+  updateBody(base: JournalDraft, body: string, path: string | null, requireExisting = false): JournalDraft {
     this.requireLock();
     const existing = this.get(base.id);
+    if (requireExisting && !existing) throw new DraftPersistenceError();
     if (existing && (existing.revision !== base.revision || existing.targetCollectionId !== base.targetCollectionId)) throw new DraftConflictError();
-    return this.put({...existing ?? base, body, path: existing?.path ?? path, touchedMs: Date.now()});
+    return this.write({...existing ?? base, body, path: existing?.path ?? path, touchedMs: Date.now()}, existing);
   }
   private canPrune(draft: JournalDraft, now: number): boolean {
     return !this.pins.has(draft.id) && draft.finished && !!draft.recordId && !draft.legacyKey && !draft.reviewRequired && !draft.pendingRecordRevision &&
@@ -208,9 +212,10 @@ export class JournalDrafts {
     throw new DraftPersistenceError();
   }
   patch(id: string, patch: Partial<JournalDraft>): JournalDraft {
+    this.requireLock();
     const draft = this.get(id);
     if (!draft) throw new DraftPersistenceError();
-    return this.put({...draft, ...patch, id: draft.id});
+    return this.write({...draft, ...patch, id: draft.id}, draft);
   }
   list(): JournalDraft[] {
     const result: JournalDraft[] = [];

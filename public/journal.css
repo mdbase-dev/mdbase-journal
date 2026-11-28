@@ -43,7 +43,7 @@ body.typing:not(.quiet) .hint,body.undo .hint,body.retry .hint,.hint:focus-withi
 #browse-button { min-width:0; text-align:left; }
 /* The dialog supplies the width. Its rows still determine the sheet height. */
 #entries .sheet { contain:layout inline-size; }
-#entry-list { max-height:45vh; overflow:auto; }
+#entry-list { max-height:45vh; overflow:auto; overflow-anchor:none; }
 #entry-list button { display:block; width:100%; text-align:left; min-height:44px; margin:0; padding:12px 0; border-bottom:1px solid var(--faint); }
 #entry-list button:nth-child(n+6) { content-visibility:auto; contain-intrinsic-block-size:auto 40px; }
 #entry-list small { display:block; margin-top:4px; color:var(--muted); overflow-wrap:anywhere; }
@@ -82,7 +82,8 @@ body:has(#returning-user-notice) textarea { padding-top:3rem; }
 #draft-conflict button { min-height:44px; margin:0 12px 0 0; color:var(--accent); }
 /* Shared mdbase collection UI (settings panel and header switcher) in Journal's palette. */
 :root { --mdbase-collections-accent:var(--accent); --mdbase-collections-on-accent:var(--panel); --mdbase-collections-surface:var(--panel); --mdbase-collections-canvas:var(--bg); --mdbase-collections-text:var(--ink); --mdbase-collections-text-soft:var(--muted); --mdbase-collections-border:var(--faint); --mdbase-collections-danger:var(--warn); --mdbase-collections-radius:8px; --mdbase-collections-font:Inter,system-ui,sans-serif; --mdbase-collections-control-height:44px; --mdbase-collections-font-size:.875rem; --mdbase-collections-font-size-heading:1.125rem; --mdbase-collections-font-weight-strong:500; --mdbase-collections-radius-sm:6px; --mdbase-collections-elevation-high:0 20px 60px rgb(0 0 0 / .18); }
-#collection-switcher { --mdbase-collections-control-height:32px; min-width:0; }
+#collection-switcher { min-width:0; }
+.mdbase-collections :is(.mdbase-icon-button,.mdbase-collections-button,.mdbase-collections-trigger) { min-width:44px; min-height:44px; }
 #collection-switcher .mdbase-collections-trigger { max-width:220px; padding:0 6px; color:var(--muted); font-size:.8125rem; }
 #collection-switcher .mdbase-collections-trigger-name { font-weight:400; }
 [hidden] { display:none !important; }

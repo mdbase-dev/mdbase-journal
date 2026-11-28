@@ -116,11 +116,9 @@ export class JournalData {
     let count = 0;
     const pageSize = 500;
     const onlyType = types.length === 1 ? types[0] : undefined;
-    for await (const page of this.connection.records.pages({types: types.map(type => type.name), limit: pageSize}, {signal: this.caller.signal})) {
-      this.ensure();
-      if (!page.complete) throw new Error("Saved entries are still loading. Notes on this device are still available.");
-      const largePage = page.records.length === pageSize;
-      for (const record of page.records) {
+    function appendPage(records: readonly RecordView[]): void {
+      const largePage = records.length === pageSize;
+      for (const record of records) {
         const type = onlyType ? (record.types.includes(onlyType.name) ? onlyType : undefined) : types.find(type => record.types.includes(type.name));
         const created = type ? record.frontmatter[type.createdField] : null;
         if (typeof created !== "string") continue;
@@ -137,6 +135,11 @@ export class JournalData {
         }
         count++;
       }
+    }
+    for await (const page of this.connection.records.pages({types: types.map(type => type.name), limit: pageSize}, {signal: this.caller.signal})) {
+      this.ensure();
+      if (!page.complete) throw new Error("Saved entries are still loading. Notes on this device are still available.");
+      appendPage(page.records);
     }
     if (count < source.length) source = source.slice(0, count);
     // A query can omit a record because its type/date changed. Only an ordinary
