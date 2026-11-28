@@ -403,3 +403,35 @@ test("files use the same public FilesApi and real SDK protocol", async () => {
     assert.equal(data.connection.files, h.records.files); assert.deepEqual(await data.readFile(upload.fileId), bytes);
   } finally {data.release(); h.close();}
 });
+
+test("history timestamps agree with Date.parse across month ends, offsets and other SDK date formats", async () => {
+  const h = await applicationFixture(), data = new JournalData(h.connection, new JournalDrafts(memoryStorage()));
+  const types = journalEntryTypes(catalog());
+  try {
+    const dates = [
+      "0000-02-01T00:00:00.001Z", "0099-02-10T23:59:59Z", "1999-12-28T23:59:59.999-11:30",
+      "2000-01-01T00:01:02+14:00", "2000-02-29T12:00:00.123Z", "2001-02-29T12:00:00Z",
+      "2025-04-01T23:59:59.001+05:45", "2025-04-06T01:30:00+11:00", "2025-04-06T01:30:00+10:00",
+      "2025-04-06T01:30:00.5Z", "2025-04-06T01:30:00", "2025-04-06", "2025-04-10T24:00:00Z",
+      "+010000-01-01T00:00:00.000Z", "2025-04-00T01:30:00Z", "2025-13-10T00:00:00Z", "invalid",
+      ...Array.from({length: 500}, (_, i) => new Date(Date.UTC(2025, 3, 1, 0, 0, i)).toISOString()),
+    ];
+    for (const [index, created] of dates.entries()) h.replica.seed({
+      path: `journal/${index}.md`, types: [types[0]!.name], frontmatter: {created},
+    });
+    const expected = dates.map(Date.parse).filter(Number.isFinite).sort((a, b) => b - a);
+    const entries = await data.entries(types);
+    assert.deepEqual(entries.map(entry => entry.createdMs), expected);
+    for (const entry of entries) assert.equal(entry.createdMs, Date.parse(entry.created));
+    const oldest = entries.at(-1)!, newest = entries[0]!;
+    h.replica.renameElsewhere(oldest.id, "journal/renamed.md");
+    h.replica.editElsewhere(oldest.id, {frontmatter: {created: "2030-01-01T00:00:00.000Z"}});
+    h.replica.deleteElsewhere(newest.id);
+    const refreshed = await data.entries(types);
+    assert.equal(refreshed.length, entries.length - 1);
+    assert.equal(refreshed[0]!.id, oldest.id);
+    assert.equal(refreshed[0]!.createdMs, Date.UTC(2030, 0, 1));
+    assert.equal(refreshed[0]!.path, "journal/renamed.md");
+    assert.equal(refreshed.some(entry => entry.id === newest.id), false);
+  } finally {data.release(); await h.fixture.close();}
+});

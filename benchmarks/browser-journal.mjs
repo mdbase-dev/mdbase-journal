@@ -23,7 +23,7 @@ async function assetsFor(directory) {
   ]);
 }
 const headAssets = await assetsFor(root);
-const browser = await chromium.launch();
+const browser = await chromium.launch({executablePath: process.env.JOURNAL_CHROMIUM_PATH});
 async function open(options = {}, assets = headAssets) {
   const page = await browser.newPage({timezoneId: "UTC", reducedMotion: "reduce", ...options});
   await page.route("**/*", route => {
@@ -34,7 +34,7 @@ async function open(options = {}, assets = headAssets) {
   await page.goto("https://journal.test/");
   return page;
 }
-async function benchmark(base) {
+async function benchmark(base, startupOnly) {
   const revisions = [{name: "head", assets: headAssets}];
   if (base) revisions.unshift({name: "base", assets: await assetsFor(base)});
   const pairs = Number(process.env.JOURNAL_BENCH_PAIRS ?? 20);
@@ -45,15 +45,18 @@ async function benchmark(base) {
       for (const revision of i % 2 ? revisions.toReversed() : revisions) {
         const page = await open({}, revision.assets);
         try {
-          const row = await page.evaluate(async size => {
+          const row = await page.evaluate(async ({size, startupOnly}) => {
             const fixture = await JournalFixture.start(size);
-            return {startup: fixture.startup, ...await fixture.sample()};
-          }, size);
-          await page.reload();
-          Object.assign(row, await page.evaluate(async size => {
-            const fixture = await JournalFixture.start(size, false, true);
-            return {warmStartup: fixture.startup, previousDay: await fixture.previousDay()};
-          }, size));
+            const timings = {startup: fixture.startup, initialHydration: fixture.initialHydration};
+            return startupOnly ? timings : {...timings, ...await fixture.sample()};
+          }, {size, startupOnly});
+          if (!startupOnly) {
+            await page.reload();
+            Object.assign(row, await page.evaluate(async size => {
+              const fixture = await JournalFixture.start(size, false, true);
+              return {warmStartup: fixture.startup, previousDay: await fixture.previousDay()};
+            }, size));
+          }
           if (i) samples.get(revision.name).push(row);
         } finally {await page.close();}
       }
@@ -87,7 +90,18 @@ async function audit() {
       await scan("Today");
       await page.locator("#browse-button").click();
       await page.locator("#entry-range").getByText("1–50 of 10000").waitFor();
+      assert.equal(await page.evaluate(() => document.activeElement.id), "entries-title");
+      await page.keyboard.press("Tab");
+      assert.equal(await page.evaluate(() => document.activeElement.id), "entry-date");
       await scan("Picker");
+      const lastRow = page.locator("#entry-list button").last();
+      await page.locator("#older-entries").focus();
+      await page.keyboard.press("Shift+Tab");
+      assert(await lastRow.evaluate(button => {
+        const row = button.getBoundingClientRect();
+        const list = button.parentElement.getBoundingClientRect();
+        return document.activeElement === button && row.bottom > list.top && row.top < list.bottom;
+      }), "keyboard navigation must reveal the last row");
       await page.keyboard.press("Escape");
       // Let the native dialog close event and any app focus handler finish.
       await page.waitForFunction(() => !document.querySelector("#entries").open);
@@ -132,6 +146,6 @@ async function audit() {
 try {
   console.log("Chromium", browser.version());
   if (process.argv[2] === "axe") await audit();
-  else if (process.argv[2] === "bench") await benchmark(process.argv[3]);
-  else throw Error("Choose bench or axe");
+  else if (["bench", "bench-startup"].includes(process.argv[2])) await benchmark(process.argv[3], process.argv[2] === "bench-startup");
+  else throw Error("Choose bench, bench-startup or axe");
 } finally {await browser.close();}

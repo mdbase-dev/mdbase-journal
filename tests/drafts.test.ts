@@ -37,3 +37,21 @@ test("theme and folder preferences are independent of selection/registration", (
   assert.throws(() => notePath(new Date(), "../other"), /within this collection/);
   assert.equal(storage.getItem("journal.collection"), null);
 });
+
+test("repeated reads isolate capture metadata and observe new, corrupt and removed storage bytes", () => {
+  const storage = memoryStorage(), drafts = new JournalDrafts(storage), draft = drafts.create("original");
+  const key = "journal.native.note." + draft.id;
+  const capture = {mutationId: crypto.randomUUID(), recordId: crypto.randomUUID(), body: "First", typeName: "entry", createdField: "date", path: "a.md", created: draft.created, account: "a", installation: "i"};
+  drafts.patch(draft.id, {path: capture.path, createAttempt: capture, body: "First"});
+  Object.assign(drafts.get(draft.id)!.createAttempt!, {path: "tampered.md"});
+  assert.deepEqual(drafts.get(draft.id)!.createAttempt, capture);
+  const other = crypto.randomUUID();
+  storage.setItem("journal.native.note." + other, storage.getItem(key)!);
+  assert.equal(drafts.get(other), null);
+  new JournalDrafts(storage).patch(draft.id, {body: "Next"});
+  assert.equal(drafts.get(draft.id)!.body, "Next");
+  storage.setItem(key, "{}");
+  assert.equal(drafts.get(draft.id), null);
+  storage.removeItem(key);
+  assert.equal(drafts.get(draft.id), null);
+});

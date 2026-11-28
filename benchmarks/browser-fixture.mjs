@@ -41,9 +41,21 @@ export async function start(size, recovery = false, returning = false) {
   const drafts = new JournalDrafts(localStorage, undefined, op => navigator.locks.request("journal.native.drafts", op));
   if (recovery) await drafts.mutate(() => drafts.put({...drafts.blank(client.collection), body: "Keep my local changes",
     path: original.path, recordId: pastId, savedBody: largeBody, reviewRequired: true}));
+  // Measure the mount's first complete history read separately from the
+  // independent fresh JournalData read in sample(). Both revisions use this fixture.
+  const entries = JournalData.prototype.entries;
+  let initialHydration;
+  JournalData.prototype.entries = async function (...args) {
+    JournalData.prototype.entries = entries;
+    const before = performance.now();
+    const rows = await entries.apply(this, args);
+    initialHydration = performance.now() - before;
+    if (rows.length !== size) throw Error("Incomplete initial history");
+    return rows;
+  };
   const start = performance.now();
   const view = await drafts.mutate(() => mountJournal(document, drafts, mdbase));
-  await until(() => historyReads > 0);
+  await until(() => historyReads > 0 && initialHydration !== undefined);
   if (returning) await until(() => el("page").value === editedBody && el("status").textContent === "Saved" && el("draft-conflict").hidden);
   const startup = performance.now() - start;
   async function previousDay() {
@@ -52,7 +64,7 @@ export async function start(size, recovery = false, returning = false) {
     await until(() => view.currentDraft().created.startsWith("2009-12-31"));
     return performance.now() - before;
   }
-  return {startup, previousDay, async sample() {
+  return {startup, initialHydration, previousDay, async sample() {
     const data = new JournalData(mdbase.connection(client.collection), drafts);
     const h = performance.now();
     const history = await data.entries([{name: type, createdField: "created"}]);
@@ -63,6 +75,8 @@ export async function start(size, recovery = false, returning = false) {
     el("browse-button").click();
     await until(() => el("entry-range").textContent === '1–50 of ' + size && !el("entries-status").textContent);
     const picker = performance.now() - t;
+    el("entry-list").getBoundingClientRect();
+    const pickerLayout = performance.now() - t;
     const p = performance.now();
     el("older-entries").click();
     if (el("entry-range").textContent !== '51–100 of ' + size) throw Error("Wrong page");
@@ -104,6 +118,6 @@ export async function start(size, recovery = false, returning = false) {
     await until(() => JSON.parse(localStorage.getItem(key))?.body === editedBody);
     const checkpoint = performance.now() - startBurst;
     await until(() => view.currentDraft().savedBody === editedBody && el("status").textContent === "Saved");
-    return {hydrate, picker, paginate, filter, filterLayout, changeDates, largeOpen, typing, autosave, burstInput, checkpoint, burstSave: performance.now() - startBurst, burstFrame: await presented};
+    return {hydrate, picker, pickerLayout, paginate, filter, filterLayout, changeDates, largeOpen, typing, autosave, burstInput, checkpoint, burstSave: performance.now() - startBurst, burstFrame: await presented};
   }};
 }

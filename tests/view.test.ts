@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {mock, test} from "node:test";
 import {readFileSync} from "node:fs";
 import {JSDOM} from "jsdom";
-import {DraftPersistenceError, JournalDrafts} from "../src/drafts.js";
+import {draftRevision, DraftPersistenceError, JournalDrafts} from "../src/drafts.js";
 import {mountJournal} from "../src/view.js";
 import {createJournalApplication, journalConnection} from "../src/application.js";
 import {applicationFixture, catalog, deferred, memoryStorage, snapshot} from "./support.js";
@@ -16,6 +16,8 @@ async function until<T>(find: () => T | undefined, attempts = 100): Promise<T> {
 function dom() {
   const window = new JSDOM(html, {url: "https://journal.fixture/", runScripts: "outside-only"}).window;
   const page = window.document.querySelector<HTMLTextAreaElement>("#page")!;
+  const menu = window.document.querySelector<HTMLDialogElement>("#menu")!;
+  menu.showModal = () => menu.setAttribute("open", "");
   return {window, page, write(body: string) {page.value = body; page.dispatchEvent(new window.Event("input", {bubbles: true}));}, click(id: string) {window.document.getElementById(id)!.click();}};
 }
 test("actual public singleton is lazy not_started in a controlled browser host, not an unavailable shell", async () => {
@@ -52,11 +54,29 @@ test("the ready writing page has one level-one heading naming the current journa
     assert.equal(headings[0]!.closest("dialog, [hidden], [aria-hidden=true]"), null);
   } finally {view.dispose(); f.close(); h.window.close();}
 });
+test("the SDK starts once while settings is closed and remains started when opened", async () => {
+  const h = dom(), f = await applicationFixture();
+  const waiting = deferred<typeof f.ready>();
+  const start = mock.fn(() => waiting.promise);
+  f.fixture.controls.publishSnapshot({...f.ready, status: "not_started"});
+  const view = mountJournal(h.window.document, new JournalDrafts(memoryStorage()), {...f.mdbase, start});
+  try {
+    await until(() => start.mock.callCount() === 1);
+    f.fixture.controls.publishSnapshot({...f.ready, status: "not_started"});
+    h.click("menu-button");
+    f.fixture.controls.publishSnapshot(f.ready);
+    waiting.resolve(f.ready);
+    await until(() => h.window.document.querySelector("#collection-panel button") ?? undefined);
+    assert.equal(start.mock.callCount(), 1);
+  } finally {view.dispose(); f.close(); h.window.close();}
+});
 test("shared collection panel has one Add a collection entry, not the stale private link", async () => {
   const h = dom(), f = await applicationFixture();
   const view = mountJournal(h.window.document, new JournalDrafts(memoryStorage()), f.mdbase);
   try {
     f.fixture.controls.publishSnapshot(f.ready);
+    assert.equal(h.window.document.getElementById("collection-panel")!.childElementCount, 0);
+    h.click("menu-button");
     const add = await until(() => [...h.window.document.querySelectorAll<HTMLButtonElement>("#collection-panel button")].find(button => button.textContent?.trim() === "Add a collection…"));
     assert.equal(add.tagName, "BUTTON");
     assert.doesNotMatch(h.window.document.getElementById("collection-panel")!.textContent!, /Add a Private collection/);
@@ -186,6 +206,29 @@ test("quota failure never overwrites RAM text or clears the page", () => {
   view.newPage(); assert.equal(h.page.value, "Latest unpersisted text"); assert.match(h.window.document.getElementById("status")!.textContent!, /Keep this page open/);
   view.dispose(); h.window.close();
 });
+test("queued typing keeps its displayed base when another tab edits between keystrokes", async () => {
+  const h = dom(), storage = memoryStorage(), peer = new JournalDrafts(storage);
+  const queued: Array<() => void> = [];
+  const drafts = new JournalDrafts(storage, undefined, operation => new Promise((resolve, reject) => {
+    queued.push(() => {try {resolve(operation());} catch (error) {reject(error);}});
+  }));
+  const mounting = drafts.mutate(() => mountJournal(h.window.document, drafts, null));
+  queued.shift()!();
+  const view = await mounting;
+  try {
+    h.write("first");
+    h.write("first and second");
+    const preview = view.currentDraft();
+    assert.equal(preview.revision, draftRevision(preview.body));
+    queued.shift()!();
+    assert.equal(peer.get(preview.id)?.body, "first");
+    peer.patch(preview.id, {body: "another tab"});
+    queued.shift()!();
+    await until(() => !h.window.document.getElementById("draft-conflict")!.hidden || undefined);
+    assert.equal(peer.get(preview.id)?.body, "another tab");
+    assert.equal(h.page.value, "first and second");
+  } finally {view.dispose(); h.window.close();}
+});
 test("initial quota failure keeps writing usable and recovers the same draft after storage returns", () => {
   const h = dom(), storage = memoryStorage(), original = storage.setItem;
   storage.setItem = () => {throw new Error("quota at startup");};
@@ -254,6 +297,7 @@ test("Sign out in settings goes through the SDK's signOut, never close, and keep
     selection: {...f.ready.selection, state: "none", usable: null, requested: {collectionId: null, source: "none", approved: false, displayName: null}}});
   const drafts = new JournalDrafts(memoryStorage()), view = mountJournal(h.window.document, drafts, f.mdbase); h.write("Retained");
   try {
+    h.click("menu-button");
     const signOut = await until(() => [...h.window.document.querySelectorAll<HTMLButtonElement>("#collection-panel button")].find(button => button.textContent === "Sign out"));
     signOut.click();
     await until(() => f.fixture.controls.observedActions().some(call => call.action === "signOut") || undefined);
