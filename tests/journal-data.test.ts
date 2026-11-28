@@ -35,6 +35,21 @@ test("saved entries span bounded SDK pages and sort newest first across them", a
     assert.deepEqual(await data.entries([{name: "absent-type", createdField: "created"}]), []);
   } finally {query.mock.restore(); data.release(); await h.fixture.close();}
 });
+test("handing a checkpointed edit to the open lease writes its body once", async () => {
+  const h = await applicationFixture(), storage = memoryStorage(), drafts = new JournalDrafts(storage);
+  const data = new JournalData(h.connection, drafts);
+  try {
+    const draft = drafts.put({...drafts.blank(h.connection.id), body: "Seed", path: "journal/seed.md"});
+    const lease = await data.open(draft.id, journalEntryTypes(catalog())[0]!);
+    const shown = lease.session.getSnapshot();
+    const writes = mock.method(storage, "setItem");
+    drafts.updateBody(drafts.get(draft.id)!, "Seed plus typing", draft.path);
+    await data.setBody(draft.id, "Seed plus typing", {body: shown.body, revision: shown.record.revision});
+    assert.equal(writes.mock.callCount(), 1);
+    assert.equal(lease.session.getSnapshot().body, "Seed plus typing");
+    assert.equal(drafts.get(draft.id)?.body, "Seed plus typing");
+  } finally {data.release(); await h.fixture.close();}
+});
 test("real SDK create pins original IDs, then edits through the same record lease", async () => {
   const h = await applicationFixture();
   const drafts = new JournalDrafts(memoryStorage()), draft = drafts.create(h.connection.id);

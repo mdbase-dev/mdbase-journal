@@ -208,6 +208,33 @@ test("a late day lookup cannot replace a new page made while it was loading", as
   } finally {job.resolve([]); lookup.mock.restore(); view.dispose(); window.close(); h.close();}
 });
 
+test("opening the picker while a day change waits for the draft lock preserves the current page", async () => {
+  const h = await applicationFixture(), window = new JSDOM(html, {url: "https://journal.fixture/"}).window;
+  const requested = deferred<void>(), release = deferred<void>();
+  let hold = false;
+  const drafts = new JournalDrafts(memoryStorage(), undefined, async operation => {
+    if (hold) {requested.resolve(); await release.promise;}
+    return operation();
+  });
+  const view = await drafts.mutate(() => mountJournal(window.document, drafts, h.mdbase));
+  const {document} = window, dialog = document.querySelector<HTMLDialogElement>("#entries")!;
+  dialog.showModal = () => dialog.setAttribute("open", "");
+  const next = document.querySelector<HTMLButtonElement>("#next-day")!;
+  try {
+    const original = view.currentDraft().id;
+    hold = true;
+    next.click();
+    await requested.promise;
+    assert.equal(next.disabled, true);
+    document.getElementById("browse-button")!.click();
+    hold = false; release.resolve();
+    for (let i = 0; i < 100 && next.disabled; i++) await new Promise(resolve => setTimeout(resolve, 5));
+    assert.equal(next.disabled, false);
+    assert.equal(dialog.open, true);
+    assert.equal(view.currentDraft().id, original);
+  } finally {release.resolve(); view.dispose(); window.close(); h.close();}
+});
+
 test("a refused day lookup keeps the original page and re-enables navigation", async () => {
   const h = await applicationFixture(), window = new JSDOM(html, {url: "https://journal.fixture/"}).window;
   const lookup = mock.method(JournalData.prototype, "entries", async () => {throw new Error("offline");});

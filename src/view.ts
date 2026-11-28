@@ -147,8 +147,8 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
   /** Only a storage refusal is reported as one. Anything else (a connection
    * change that failed part way, say) leaves the stored text untouched, so it
    * must not claim the text is at risk, and is logged for diagnosis. */
-  function transaction(operation: () => void): void {
-    void drafts.mutate(operation).catch(error => {
+  function transaction(operation: () => void): Promise<void> {
+    return drafts.mutate(operation).catch(error => {
       if (disposed) return;
       if (error instanceof DraftPersistenceError) problem = error.message;
       else {
@@ -228,7 +228,14 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     const created = new Date(current.createdMs);
     element("when").textContent = Number.isNaN(created.getTime()) ? created.toString() : pageLabel.format(created);
   }
+  let renderQueued = false;
+  function scheduleRender(): void {
+    if (renderQueued) return;
+    renderQueued = true;
+    queueMicrotask(() => {if (renderQueued) render();});
+  }
   function render(): void {
+    renderQueued = false;
     if (disposed) return;
     opens?.retain(current.id);
     if (!memoryOnly && !pendingInputs) {
@@ -427,8 +434,8 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     try {current = drafts.patch(previous.id, {finished: false}); unpersistedDraft = false; clearUndo(); renderPage(); render(); page.focus();}
     catch {problem = "Keep this page open: Journal cannot restore the previous draft safely."; render();}
   });}
-  function restoreDraft(id: string, onSelected?: () => void): void {transaction(() => {
-    if (disposed || memoryOnly) return;
+  function restoreDraft(id: string, onSelected?: () => void, canSelect?: () => boolean): Promise<void> {return transaction(() => {
+    if (disposed || memoryOnly || canSelect && !canSelect()) return;
     try {
       const earlier = drafts.get(id);
       if (!earlier) throw new DraftPersistenceError();
@@ -534,8 +541,8 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     if (entriesDialog.open) return;
     displayedRows = []; displayedMemoryOnly = null; entryList.replaceChildren();
   });
-  function startOnDate(date: Date, onSelected?: () => void): void {transaction(() => {
-    if (memoryOnly || !Number.isFinite(date.getTime())) return;
+  function startOnDate(date: Date, onSelected?: () => void, canSelect?: () => boolean): Promise<void> {return transaction(() => {
+    if (disposed || memoryOnly || !Number.isFinite(date.getTime()) || canSelect && !canSelect()) return;
     try {
       const next = drafts.blank(snapshot()?.selectedCollectionId ?? null, date);
       if (hasDraftContent(current)) drafts.patch(current.id, {finished: true, touchedMs: Date.now()});
@@ -569,16 +576,18 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
           // local draft can still be resumed by its original identity.
           const cached = visibleEntries(destination, drafts.list(), [])[0]?.draft;
           if (!cached) throw error;
-          restoreDraft(cached.id);
+          await restoreDraft(cached.id, undefined, stillCurrent);
           return;
         }
       }
       const row = visibleEntries(destination, drafts.list())[0];
+      let transition: Promise<void>;
       if (row) {
         const earlier = row.draft ?? await owned?.resume(row);
         if (!stillCurrent() || !earlier) return;
-        restoreDraft(earlier.id);
-      } else startOnDate(date);
+        transition = restoreDraft(earlier.id, undefined, stillCurrent);
+      } else transition = startOnDate(date, undefined, stillCurrent);
+      if (owned) await transition;
     } catch {
       if (stillCurrent()) {problem = "This day could not be opened. Your current page is unchanged."; render();}
     } finally {
@@ -703,8 +712,8 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
           return refreshing;
         };
         refreshEntries = () => refresh(false);
-        opens = new DraftOpens(owned, drafts, () => !disposed && data === owned && owned.connection.isCurrent(), render, document.defaultView?.navigator.locks);
-        unlistenData = owned.subscribe(render);
+        opens = new DraftOpens(owned, drafts, () => !disposed && data === owned && owned.connection.isCurrent(), scheduleRender, document.defaultView?.navigator.locks);
+        unlistenData = owned.subscribe(scheduleRender);
         // Entry types come from the collection's catalog. Until they load, notes
         // stay on this device; a failed read is retried when the collection
         // changes (for example after its type is repaired) or its status does.
@@ -748,7 +757,6 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     }
     render();
   }
-  let renderQueued = false;
   listen(page, "input", () => {
     clearUndo();
     deletedCopyFeedback = "";
@@ -782,10 +790,7 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     renderWriting();
     // Keep the writing controls current even while the draft lock is busy.
     // Reconcile the rest of the view once before paint for a burst of inputs.
-    if (!renderQueued) {
-      renderQueued = true;
-      queueMicrotask(() => {renderQueued = false; render();});
-    }
+    scheduleRender();
     scheduleCaret();
   });
   // The keyboard opening shrinks the visual viewport after focus moves to the page.

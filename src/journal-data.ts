@@ -347,8 +347,11 @@ export class JournalData {
     return this.drafts.mutate(() => {
       // A storage notification can wait behind newer input in the origin lock.
       // It owns the text it observed, not a fresh revision of that newer draft.
-      if (this.drafts.get(id)?.revision !== expectedRevision) return;
-      const draft = this.drafts.patch(id, {body, touchedMs: Date.now()});
+      const latest = this.drafts.get(id);
+      if (latest?.revision !== expectedRevision) return;
+      // The view checkpoints input before handing it to the lease. Only a new
+      // body needs a durable write here. Both paths still verify the SDK source.
+      const draft = latest?.body === body ? latest : this.drafts.patch(id, {body, touchedMs: Date.now()});
       this.ensure(draft);
       if (this.problems.has(id)) throw new Error(this.problems.get(id));
       const session = this.leases.get(id)?.session;
