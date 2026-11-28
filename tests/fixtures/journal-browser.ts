@@ -12,9 +12,21 @@ async function createBackend() {
   const {fixture} = app, replica = fixture.replica(), reader = fixture.client();
   const original = app.connection(reader.collection)!;
   const initialSnapshot = app.getSnapshot();
+  let opening: Promise<void> | undefined;
+  let resume: (() => void) | undefined;
+  let waiting = false;
   return {
+    holdOpen() {opening = new Promise<void>(resolve => {resume = resolve;});},
+    waitingForOpen() {return waiting;},
+    releaseOpen() {resume?.(); opening = undefined;},
     async connect() {
       const records = await replica.client();
+      const sessions = records.records;
+      Object.defineProperty(records, "records", {value: {...sessions, open: async (...args: Parameters<typeof sessions.open>) => {
+        const lease = await sessions.open(...args);
+        if (opening) {waiting = true; await opening; waiting = false;}
+        return lease;
+      }}});
       metadataOnlyReceipts(records, {maxWaitMs: 200});
       const {mdbase, controls} = createApplicationFixture({declaration: fixture.controls.declaration,
         initialSnapshot, connections: [{...original, records, files: records.files}]});
