@@ -153,6 +153,9 @@ export class JournalDrafts {
       this.storage.setItem(prefix + draft.id, bytes);
       if (this.storage.getItem(prefix + draft.id) !== bytes) throw new DraftPersistenceError();
     } catch {throw new DraftPersistenceError();}
+    // The write and readback agreed. Keep an independent snapshot so the next
+    // status render can use these bytes without parsing the full note again.
+    this.lastRead = {bytes, draft: {...next, createAttempt: next.createAttempt ? {...next.createAttempt} : null}};
     return next;
   }
   /** Change only text against the displayed base. Retain newer save metadata,
@@ -187,7 +190,7 @@ export class JournalDrafts {
     const entries = new Map<string, string>();
     for (let i = 0; i < this.storage.length; i++) {
       const name = this.storage.key(i);
-      if (name?.startsWith("journal.")) entries.set(name, this.storage.getItem(name) ?? "");
+      if (name !== key && name?.startsWith("journal.")) entries.set(name, this.storage.getItem(name) ?? "");
     }
     entries.set(key, bytes);
     const size = () => [...entries].reduce((total, [name, value]) => total + 2 * (name.length + value.length), 0);
@@ -233,9 +236,10 @@ export class JournalDrafts {
    * destination survive; missing native identities never become new writes. */
   importLegacy(): void {
     this.requireLock();
-    const imported = new Set(this.list().flatMap(draft => draft.legacyKey ? [draft.legacyKey] : []));
     const keys: string[] = [];
     for (let i = 0; i < this.storage.length; i++) {const key = this.storage.key(i); if (key?.startsWith("journal.note.")) keys.push(key);}
+    if (!keys.length) return;
+    const imported = new Set(this.list().flatMap(draft => draft.legacyKey ? [draft.legacyKey] : []));
     let failed = false;
     for (const key of keys) {
       if (imported.has(key)) continue;

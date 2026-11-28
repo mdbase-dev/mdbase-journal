@@ -4,9 +4,9 @@ export const JOURNAL_CONTRACT = Object.freeze({id: "journal.entry", version: "0.
 export interface JournalEntryType {readonly name: string; readonly createdField: string}
 export interface JournalEntry {readonly id: string; readonly created: string; readonly createdMs: number; readonly path: string}
 // Within one fixed-width ISO format and offset, text order is instant order.
-// Leave month ends to Date.parse, including the dates it normalizes. Most
+// Leave ambiguous month ends to Date.parse, including the dates it normalizes. Most
 // history rows can then be sorted without converting dates the UI never reads.
-const orderedTimestamp = /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|1\d|2[0-8])T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{3}Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
+const orderedTimestamp = /^\d{4}-(?:(?:0[1-9]|1[0-2])-(?:0[1-9]|1\d|2[0-8])|(?:0[13-9]|1[0-2])-(?:29|30)|(?:0[13578]|1[02])-31)T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{3}Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
 class HistoryEntry implements JournalEntry {
   private instant: number | undefined;
   private readonly zone: string | null;
@@ -76,7 +76,7 @@ function currentRecord(record: RecordView, id: string): void {
 /** Borrows the original SDK client/session. It never retries an uncertain
  * create, makes a sibling path, owns authentication, or copies autosave. */
 export class JournalData {
-  private previousHistory: readonly HistoryEntry[] = [];
+  private previousHistory: {source: HistoryEntry[]; sorted: HistoryEntry[]} = {source: [], sorted: []};
   private readonly caller = new AbortController();
   private readonly leases = new Map<string, RecordLease>();
   private readonly opening = new Map<string, Promise<RecordLease>>();
@@ -111,7 +111,9 @@ export class JournalData {
   }
   async entries(types: JournalEntryType[]): Promise<JournalEntry[]> {
     this.ensure();
-    const entries: HistoryEntry[] = [], previous = this.previousHistory;
+    const previous = this.previousHistory;
+    let source = previous.source;
+    let count = 0;
     const pageSize = 500;
     const onlyType = types.length === 1 ? types[0] : undefined;
     for await (const page of this.connection.records.pages({types: types.map(type => type.name), limit: pageSize}, {signal: this.caller.signal})) {
@@ -124,18 +126,25 @@ export class JournalData {
         if (typeof created !== "string") continue;
         // Refresh still reads every SDK page. Reuse only an identical projection
         // in the same position, without retaining SDK records or note bodies.
-        const prior = previous[entries.length];
-        const entry = prior?.id === record.id && prior.created === created && prior.path === record.path
-          ? prior : new HistoryEntry(record.id, created, record.path, largePage);
-        if (entry.valid) entries.push(entry);
+        const prior = previous.source[count];
+        if (prior && prior.id === record.id && prior.created === created && prior.path === record.path) {
+          if (source !== previous.source) source.push(prior);
+        } else {
+          const entry = new HistoryEntry(record.id, created, record.path, largePage);
+          if (!entry.valid) continue;
+          if (source === previous.source) source = source.slice(0, count);
+          source.push(entry);
+        }
+        count++;
       }
     }
+    if (count < source.length) source = source.slice(0, count);
     // A query can omit a record because its type/date changed. Only an ordinary
     // ID read returning not_found proves deletion; failed reads preserve copies.
     const drafts = this.drafts.list().filter((draft): draft is JournalDraft & {recordId: string} =>
       draft.targetCollectionId === this.connection.id && draft.recordId !== null && draft.savedBody !== null);
     const missing = new Set(drafts.map(draft => draft.recordId));
-    for (const entry of entries) {
+    for (const entry of source) {
       if (!missing.size) break;
       missing.delete(entry.id);
     }
@@ -148,8 +157,10 @@ export class JournalData {
       this.ensure();
       if (!record || draft.deletedElsewhere) await this.markDeleted(draft.id, draft.recordId, !record);
     }
-    this.previousHistory = entries;
-    return entries.slice().sort(HistoryEntry.newestFirst);
+    if (source === previous.source) return previous.sorted.slice();
+    const sorted = source.slice().sort(HistoryEntry.newestFirst);
+    this.previousHistory = {source, sorted};
+    return sorted.slice();
   }
   private async markDeleted(id: string, recordId: string, deletedElsewhere = true): Promise<void> {
     await this.drafts.mutate(() => {
@@ -407,7 +418,7 @@ export class JournalData {
     this.unpins.get(id)?.(); this.unpins.delete(id);
   }
   release(): void {
-    this.previousHistory = [];
+    this.previousHistory = {source: [], sorted: []};
     if (this.disposed) return;
     this.disposed = true; this.caller.abort();
     for (const unsubscribe of this.unsubscriptions.values()) unsubscribe();

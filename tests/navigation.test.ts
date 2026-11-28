@@ -100,6 +100,7 @@ test("large entry history keeps pagination bounded and date filtering can reach 
     assert.equal(list.childElementCount, 1);
     assert.equal(document.getElementById("entry-pagination")!.hidden, true);
     assert.equal(list.querySelector("small")!.textContent, "Page 1");
+    assert.equal(document.activeElement?.id, "entries-title", "a removed focused entry returns focus to the picker heading");
     list.querySelector("button")!.click();
     assert.equal(dialog.open, false);
     assert.equal(view.currentDraft().body, "Page 1");
@@ -117,7 +118,7 @@ test("date filtering uses local midnight and hides saved rows shadowed by a loca
   await f.records.settle(f.records.create({id: recordId, type: "collection-owned-entry", path: shadowed.path,
     frontmatter: {created: shadowed.created}, body: "Local copy"}));
   const rows = [
-    saved("next-day", end.getTime()), shadowed,
+    saved("next-day", end.getTime()), shadowed, saved("same-time", end.getTime() - 1),
     saved("midnight", start.getTime()), saved("previous-day", start.getTime() - 1),
   ];
   const lookup = mock.method(JournalData.prototype, "entries", async () => rows);
@@ -132,8 +133,8 @@ test("date filtering uses local midnight and hides saved rows shadowed by a loca
     document.getElementById("browse-button")!.click();
     date.value = "2025-04-06";
     date.dispatchEvent(new window.Event("input"));
-    for (let i = 0; i < 100 && summaries().length !== 2; i++) await new Promise(resolve => setTimeout(resolve, 5));
-    assert.deepEqual(summaries(), ["Local copy", "midnight.md"]);
+    for (let i = 0; i < 100 && summaries().length !== 3; i++) await new Promise(resolve => setTimeout(resolve, 5));
+    assert.deepEqual(summaries(), ["same-time.md", "Local copy", "midnight.md"]);
   } finally {view.dispose(); lookup.mock.restore(); window.close(); await f.fixture.close();}
 });
 
