@@ -77,8 +77,7 @@ export interface JournalPreferences {
 export class JournalDrafts {
   private readonly pins = new Map<string, number>();
   private locked = false;
-  // Renders and save callbacks read the same large note repeatedly. Cache only
-  // its computed hash. Every read still validates the current storage bytes.
+  // Metadata-only writes keep the same text revision.
   private lastBodyRevision: {body: string; revision: string} | null = null;
   private revision(body: string): string {
     if (this.lastBodyRevision?.body !== body) this.lastBodyRevision = {body, revision: draftRevision(body)};
@@ -125,13 +124,21 @@ export class JournalDrafts {
     try {const bytes = JSON.stringify(preferences); this.bound("journal.prefs.v2", bytes); this.storage.setItem("journal.prefs.v2", bytes);
       if (this.storage.getItem("journal.prefs.v2") !== bytes) throw new DraftPersistenceError();} catch {throw new DraftPersistenceError();}
   }
+  private lastRead: {bytes: string; draft: JournalDraft} | null = null;
   get(id: string): JournalDraft | null {
     try {
       const bytes = this.storage.getItem(prefix + id);
       if (!bytes) return null;
-      const data: unknown = JSON.parse(bytes);
-      if (!validDraft(data) || data.id !== id) return null;
-      return {...data, revision: this.revision(data.body)};
+      // Render and receipt callbacks often read the same durable bytes. Check
+      // storage on every call so peer edits and metadata changes win immediately.
+      if (this.lastRead?.bytes !== bytes) {
+        const data: unknown = JSON.parse(bytes);
+        if (!validDraft(data) || data.id !== id) return null;
+        this.lastRead = {bytes, draft: {...data, revision: this.revision(data.body)}};
+      }
+      const draft = this.lastRead.draft;
+      if (draft.id !== id) return null;
+      return {...draft, createAttempt: draft.createAttempt ? {...draft.createAttempt} : null};
     } catch {return null;}
   }
   put(draft: JournalDraft): JournalDraft {

@@ -92,6 +92,7 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
   let memoryOnly = false;
   let unpersistedDraft = true;
   let pendingInputs = 0;
+  let previewDraft: JournalDraft | null = null;
   let inputEpoch = 0;
   let displayedRecordRevision: string | null = null;
   let conflicted = false;
@@ -124,10 +125,8 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
   const listen = (target: EventTarget, name: string, handler: EventListener) => target.addEventListener(name, handler, {signal: caller.signal});
   const snapshot = (): MdbaseSnapshot | null => mdbase?.getSnapshot() ?? null;
   // Shared collection UI. Without an SDK (a writing-only build) neither is mounted.
-  const mounted: MountedCollectionUi[] = mdbase ? [
-    mountCollectionUi(element("collection-panel"), {part: "panel", mdbase, app}),
-    mountCollectionUi(switcherHost, {part: "switcher", variant: "compact", mdbase, app}),
-  ] : [];
+  const switcher = mdbase ? mountCollectionUi(switcherHost, {part: "switcher", variant: "compact", mdbase, app}) : null;
+  let panel: MountedCollectionUi | null = null;
   if (!mdbase) element("collection-row").hidden = true;
   /** Only a genuine recovery (an original write whose outcome is unknown) offers
    * Retry; writes kept on this device settle on their own. */
@@ -501,14 +500,19 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
   }
   function browse(): void {
     entryDate.value = ""; entryPage = 0; entriesProblem = null; entriesLoading = !!data;
-    renderEntries(); entryList.scrollTop = 0;
+    // Let the native dialog establish modality and focus its heading before
+    // laying out a page of rows. Both updates finish in the same task.
     if (!entriesDialog.open) entriesDialog.showModal();
+    entryList.scrollTop = 0; renderEntries();
     // The ready connection can arrive before its catalog. Its completion below
     // refreshes this sheet; never mistake that interval for an empty journal.
     if (types.length) void refreshEntries?.();
   }
   function closeEntries(): void {entriesDialog.close();}
-  listen(entriesDialog, "close", () => {displayedRows = []; displayedMemoryOnly = null;});
+  listen(entriesDialog, "close", () => {
+    if (entriesDialog.open) return;
+    displayedRows = []; displayedMemoryOnly = null; entryList.replaceChildren();
+  });
   function startOnDate(date: Date, onSelected?: () => void): void {transaction(() => {
     if (memoryOnly || !Number.isFinite(date.getTime())) return;
     try {
@@ -566,8 +570,8 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
   listen(entryDate, "input", () => {entryPage = 0; renderEntries(); entryList.scrollTop = 0;});
   function moveEntryPage(offset: number): void {
     entryPage += offset;
-    renderEntries();
     entryList.scrollTop = 0;
+    renderEntries();
     entryList.querySelector("button")?.focus();
   }
   listen(newerEntries, "click", () => moveEntryPage(-1));
@@ -613,9 +617,19 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
       render();
     });
   }
+  let starting = false;
   function changed(): void {
     if (!mdbase || disposed) return;
     const currentSnapshot = snapshot();
+    if (currentSnapshot?.status === "not_started" && !starting) {
+      starting = true;
+      // The hidden settings panel is mounted on demand. Start the SDK after
+      // this transaction releases the draft lock, even if Settings never opens.
+      void Promise.resolve().then(() => {
+        if (!disposed && mdbase.getSnapshot().status === "not_started") return mdbase.start();
+        return undefined;
+      }).catch(() => { /* The SDK publishes startup failures on its snapshot. */ }).finally(() => {starting = false;});
+    }
     const selectedId = currentSnapshot?.selectedCollectionId ?? null;
     const selectionChanged = selectedId !== observedCollectionId;
     observedCollectionId = selectedId;
@@ -716,11 +730,16 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     deletedCopyFeedback = "";
     const body = page.value, base = current, wasUnpersisted = unpersistedDraft, owned = data;
     const source = {body: base.body, revision: displayedRecordRevision}, epoch = ++inputEpoch;
-    current = {...base, body, revision: draftRevision(body)};
+    const baseIsPreview = base === previewDraft;
+    const {revision: _priorRevision, ...metadata} = base;
+    current = previewDraft = {...metadata, body};
     pendingInputs++;
     void drafts.mutate(() => {
       if (!drafts.get(base.id) && !wasUnpersisted) throw new DraftPersistenceError();
-      const value = drafts.updateBody(base, body, base.path ?? (body.trim() ? notePath(new Date(base.createdMs), folder, base.id) : null));
+      // A burst can queue several edits before storage runs. Validate against
+      // the preceding displayed body, including when its write was refused.
+      const expected = baseIsPreview ? {...base, revision: draftRevision(base.body)} : base;
+      const value = drafts.updateBody(expected, body, base.path ?? (body.trim() ? notePath(new Date(base.createdMs), folder, base.id) : null));
       edited.add(base.id);
       if (current.id === base.id && epoch === inputEpoch) {current = value; memoryOnly = false; unpersistedDraft = false; problem = null;}
       if (owned === data && owned?.snapshot(base.id)) {
@@ -733,7 +752,7 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
       memoryOnly = true;
       conflicted = error instanceof DraftConflictError;
       problem = error instanceof Error ? error.message : "Keep this page open: Journal cannot preserve its text on this device.";
-    }).finally(() => {pendingInputs--; render();});
+    }).finally(() => {pendingInputs--; if (previewDraft !== current && !pendingInputs) previewDraft = null; render();});
     fit();
     document.body.classList.toggle("quiet", !!body.trim()); render();
     scheduleCaret();
@@ -747,7 +766,10 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
   listen(element("undo-button"), "click", undoNewPage);
   listen(element("retry-button"), "click", () => retry(current.id));
   let menuOpener: HTMLElement | null = null;
-  function openMenu(opener: HTMLElement): void {menuOpener = opener; element<HTMLInputElement>("folder").value = folder; render(); menu.showModal();}
+  function openMenu(opener: HTMLElement): void {
+    if (mdbase && !panel) panel = mountCollectionUi(element("collection-panel"), {part: "panel", autoStart: false, mdbase, app});
+    menuOpener = opener; element<HTMLInputElement>("folder").value = folder; render(); menu.showModal();
+  }
   listen(element("menu-button"), "click", event => openMenu(event.currentTarget as HTMLElement));
   listen(element("close-menu"), "click", () => menu.close());
   listen(menu, "close", () => {
@@ -895,14 +917,13 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
       if (memoryOnly || pendingInputs || current.reviewRequired) {event.preventDefault(); (event as BeforeUnloadEvent).returnValue = "";}
     });
   }
-  // The shared panel starts the SDK; failures are on the snapshot, shown with their fix.
   renderPage();
   if (mdbase) changed(); else render();
-  return {currentDraft: () => current, newPage, undoNewPage, dispose() {
+  return {currentDraft: () => current === previewDraft ? {...current, revision: draftRevision(current.body)} : current, newPage, undoNewPage, dispose() {
     if (disposed) return;
     if (caretFrame !== undefined) document.defaultView?.cancelAnimationFrame(caretFrame);
     disposed = true; caller.abort(); setupConflictController?.abort(); setupConflictController = null; clearUndo(); unlistenApp(); unlistenData?.(); unlistenStatus?.(); unlistenEntries?.(); opens?.dispose(); data?.release();
-    for (const part of mounted) part.unmount();
+    panel?.unmount(); switcher?.unmount();
     // No SDK replacement, physical close or borrowed-client shutdown on disposal.
   }};
 }

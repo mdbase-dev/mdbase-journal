@@ -23,7 +23,7 @@ async function assetsFor(directory) {
   ]);
 }
 const headAssets = await assetsFor(root);
-const browser = await chromium.launch();
+const browser = await chromium.launch({executablePath: process.env.JOURNAL_CHROMIUM_PATH});
 async function open(options = {}, assets = headAssets) {
   const page = await browser.newPage({timezoneId: "UTC", reducedMotion: "reduce", ...options});
   await page.route("**/*", route => {
@@ -47,7 +47,7 @@ async function benchmark(base) {
         try {
           const row = await page.evaluate(async size => {
             const fixture = await JournalFixture.start(size);
-            return {startup: fixture.startup, ...await fixture.sample()};
+            return {startup: fixture.startup, initialHydration: fixture.initialHydration, ...await fixture.sample()};
           }, size);
           await page.reload();
           Object.assign(row, await page.evaluate(async size => {
@@ -87,7 +87,18 @@ async function audit() {
       await scan("Today");
       await page.locator("#browse-button").click();
       await page.locator("#entry-range").getByText("1–50 of 10000").waitFor();
+      assert.equal(await page.evaluate(() => document.activeElement.id), "entries-title");
+      await page.keyboard.press("Tab");
+      assert.equal(await page.evaluate(() => document.activeElement.id), "entry-date");
       await scan("Picker");
+      const lastRow = page.locator("#entry-list button").last();
+      await page.locator("#older-entries").focus();
+      await page.keyboard.press("Shift+Tab");
+      assert(await lastRow.evaluate(button => {
+        const row = button.getBoundingClientRect();
+        const list = button.parentElement.getBoundingClientRect();
+        return document.activeElement === button && row.bottom > list.top && row.top < list.bottom;
+      }), "keyboard navigation must reveal the last row");
       await page.keyboard.press("Escape");
       // Let the native dialog close event and any app focus handler finish.
       await page.waitForFunction(() => !document.querySelector("#entries").open);
