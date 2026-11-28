@@ -3,6 +3,7 @@ import {mock, test} from "node:test";
 import {JournalDrafts} from "../src/drafts.js";
 import {JournalCatalogError, JournalData, journalEntryTypes} from "../src/journal-data.js";
 import {applicationFixture, catalog, deferred, memoryStorage} from "./support.js";
+import {metadataOnlyReceipts} from "./fixtures/journal-receipts.js";
 
 test("catalog uses exact contract semantics and collection-owned field names", () => {
   const value = catalog("written", "my-entry");
@@ -239,6 +240,81 @@ test("reopening a pending offline edit in a fresh client keeps its witnessed bas
     assert.equal((await h.records.get(recordId, {include: {body: true}})).body, "Other device");
   } finally {reopened.release(); records.close(); data.release(); h.close();}
 });
+for (const localOnly of [false, true]) test(`a ${localOnly ? "local-only" : "synced"} metadata-only receipt checkpoints the saved body and permits a clean reopen`, async () => {
+  const h = await applicationFixture(), drafts = new JournalDrafts(memoryStorage()), data = new JournalData(h.connection, drafts);
+  const id = drafts.put({...drafts.blank(h.connection.id), body: "Seed", path: "confirmed-reopen.md"}).id;
+  const records = await h.replica.client();
+  const reopened = new JournalData({...h.connection, records, files: records.files}, drafts);
+  try {
+    const {session} = await data.open(id, journalEntryTypes(catalog())[0]!);
+    metadataOnlyReceipts(h.records, {localOnly});
+    await data.setBody(id, "My saved edit");
+    await data.flush(id);
+    const saved = session.getSnapshot();
+    assert.equal(saved.lastReceipt?.records, undefined);
+    assert.equal(saved.lastReceipt?.seq, localOnly ? undefined : saved.record.state.confirmedSeq);
+    assert.equal(drafts.get(id)?.savedBody, "My saved edit");
+    assert.equal(drafts.get(id)?.savedRecordRevision, saved.record.revision);
+    assert.equal(drafts.get(id)?.reviewRequired, undefined);
+    data.release();
+    assert.equal((await reopened.open(id)).session.getSnapshot().dirty, false);
+  } finally {reopened.release(); records.close(); data.release(); h.close();}
+});
+for (const remoteEdit of [false, true]) test(`a metadata-only pending receipt survives offline reopen ${remoteEdit ? "with remote review" : "and confirms cleanly"}`, {timeout: 3000}, async () => {
+  const h = await applicationFixture(), drafts = new JournalDrafts(memoryStorage()), data = new JournalData(h.connection, drafts);
+  const id = drafts.put({...drafts.blank(h.connection.id), body: "Seed", path: "pending-reopen.md"}).id;
+  const records = await h.replica.client();
+  const reopened = new JournalData({...h.connection, records, files: records.files}, drafts);
+  const review = deferred<void>();
+  let flagged = false;
+  const unsubscribe = reopened.subscribe(() => {
+    if (drafts.get(id)?.reviewRequired) {flagged = true; review.resolve();}
+  });
+  try {
+    const {session} = await data.open(id, journalEntryTypes(catalog())[0]!);
+    const recordId = session.getSnapshot().record.id;
+    metadataOnlyReceipts(h.records);
+    h.replica.setOnline(false);
+    await data.setBody(id, "Offline writing");
+    assert.equal((await session.flush({timeoutMs: 150})).ok, true);
+    const kept = session.getSnapshot();
+    assert.equal(kept.lastReceipt?.records, undefined);
+    assert.equal(drafts.get(id)?.pendingRecordRevision, kept.record.revision);
+    assert.equal(drafts.get(id)?.reviewRequired, undefined);
+    data.release();
+    const reloaded = await reopened.open(id);
+    assert.equal(reloaded.session.getSnapshot().state, "saved_on_device");
+    if (remoteEdit) h.replica.editElsewhere(recordId, {body: "Other device"});
+    h.replica.setOnline(true); h.replica.confirmAll();
+    if (remoteEdit) {
+      await review.promise;
+      await assert.rejects(reopened.flush(id), /changed elsewhere/);
+      assert.equal(drafts.get(id)?.reviewRequired, true);
+      assert.equal(drafts.get(id)?.body, "Offline writing");
+      assert.equal((await records.get(recordId, {include: {body: true}})).body, "Other device");
+    } else {
+      await reopened.flush(id);
+      assert.equal(drafts.get(id)?.savedBody, "Offline writing");
+      assert.equal(drafts.get(id)?.pendingRecordRevision, undefined);
+      assert.equal(flagged, false);
+    }
+  } finally {unsubscribe(); reopened.release(); records.close(); data.release(); h.close();}
+});
+test("reopening repairs a persisted review flag when the original confirmed text is identical", async () => {
+  const h = await applicationFixture(), drafts = new JournalDrafts(memoryStorage());
+  const record = h.replica.seed({path: "already-confirmed.md", body: "Already saved"});
+  const local = drafts.put({...drafts.blank(h.connection.id), path: record.path, recordId: record.id,
+    body: "Already saved", savedBody: "Earlier text", reviewRequired: true});
+  const data = new JournalData(h.connection, drafts), update = mock.method(h.records, "update");
+  try {
+    const {session} = await data.open(local.id);
+    assert.equal(session.getSnapshot().dirty, false);
+    assert.equal(drafts.get(local.id)?.reviewRequired, false);
+    assert.equal(drafts.get(local.id)?.savedBody, "Already saved");
+    assert.equal(drafts.get(local.id)?.savedRecordRevision, session.getSnapshot().record.revision);
+    assert.equal(update.mock.callCount(), 0);
+  } finally {update.mock.restore(); data.release(); h.close();}
+});
 test("an SDK capture retained across lease release cannot replay newer typing against another editor's text", async () => {
   const h = await applicationFixture(), drafts = new JournalDrafts(memoryStorage()), data = new JournalData(h.connection, drafts);
   const id = drafts.put({...drafts.blank(h.connection.id), body: "Seed", path: "offline-retained.md"}).id;
@@ -287,6 +363,7 @@ for (const confirmed of [true, false]) test(`an own ${confirmed ? "confirmed" : 
   const data = new JournalData(h.connection, drafts);
   try {
     const lease = await data.open(draft.id, journalEntryTypes(catalog())[0]!);
+    metadataOnlyReceipts(h.records);
     const seed = lease.session.getSnapshot();
     await data.setBody(draft.id, "Seed\nMy first edit", {body: seed.body, revision: seed.record.revision});
     // The next input already read this source, but the origin storage lock has
@@ -305,6 +382,7 @@ test("an own save witness cannot excuse a later same-body outside metadata edit"
   const data = new JournalData(h.connection, drafts);
   try {
     const lease = await data.open(draft.id, journalEntryTypes(catalog())[0]!);
+    metadataOnlyReceipts(h.records);
     await data.setBody(draft.id, "My edit"); const shown = lease.session.getSnapshot();
     await data.flush(draft.id); const own = lease.session.getSnapshot();
     const write = await h.records.settle(h.records.update(own.record, {patch: {outside: "Other editor"}}));

@@ -5,11 +5,18 @@ export interface JournalEntryType {readonly name: string; readonly createdField:
 export interface JournalEntry {readonly id: string; readonly created: string; readonly createdMs: number; readonly path: string}
 export const DELETED_ENTRY_NOTICE = "This entry was deleted elsewhere. Your text stays on this device.";
 const EDITED_ENTRY_NOTICE = "This note changed elsewhere. Your local text has been preserved.";
-function witnessedSave(snapshot: RecordSessionSnapshot, capture?: {mutationId: string; body: string}): boolean {
+interface CapturedEdit {mutationId: string; baseRevision: string; body: string; submittedRevision?: string}
+function witnessedSave(snapshot: RecordSessionSnapshot, capture?: CapturedEdit): boolean {
   const receipt = snapshot.lastReceipt;
-  return !!capture && snapshot.record.body === capture.body && receipt?.mutation === capture.mutationId &&
-    (receipt.state === "confirmed" || receipt.state === "pending") && receipt.status !== "conflicted" &&
-    !!receipt.records?.some(record => record.id === snapshot.record.id && record.revision === snapshot.record.revision);
+  const {id, body, revision, state} = snapshot.record;
+  if (!capture || body !== capture.body || receipt?.mutation !== capture.mutationId || receipt.status === "conflicted" ||
+      state.hold !== undefined || (state.unresolved ?? 0) !== 0 || (receipt.state !== "confirmed" && receipt.state !== "pending")) return false;
+  if (receipt.records?.length) return receipt.records.some(record => record.id === id && record.revision === revision);
+  // Native receipt lookups can omit record views. Bind a confirmed readback to
+  // the original append position, or a pending one to the original submit view.
+  return receipt.state === "confirmed"
+    ? state.state === "confirmed" && receipt.seq !== undefined && receipt.seq === state.confirmedSeq
+    : capture.submittedRevision === revision;
 }
 function matchesDraftBase(draft: JournalDraft, record: RecordView): boolean {
   return record.revision === draft.pendingRecordRevision || record.body === draft.savedBody &&
@@ -60,7 +67,7 @@ export class JournalData {
   private readonly problems = new Map<string, string>();
   /** Last SDK capture per borrowed lease, retained only to recognise its own
    * receipt advancing a displayed revision while input waits for local storage. */
-  private readonly capturedEdits = new Map<string, {mutationId: string; baseRevision: string; body: string}>();
+  private readonly capturedEdits = new Map<string, CapturedEdit>();
   private disposed = false;
   constructor(readonly connection: MdbaseApplicationConnection, private readonly drafts: JournalDrafts) {
     if (connection.files !== connection.records.files || connection.id !== connection.records.collection) throw new Error("Journal must use the original collection client.");
@@ -142,10 +149,10 @@ export class JournalData {
   async open(id: string, type?: JournalEntryType): Promise<RecordLease> {
     const draft = this.drafts.get(id);
     if (!draft) throw new Error("The original local draft is missing. Keep this page open.");
-    this.ensure(draft);
+    this.ensure(draft, !!draft.recordId);
     if (this.problems.has(id)) throw new Error(this.problems.get(id));
     const existing = this.leases.get(id);
-    if (existing) return existing;
+    if (existing) {this.ensure(draft); return existing;}
     const job = this.opening.get(id);
     if (job) return job;
     const unpin = this.drafts.pin(id); this.unpins.set(id, unpin);
@@ -159,7 +166,7 @@ export class JournalData {
   private async acquire(id: string, type?: JournalEntryType): Promise<RecordLease> {
     let draft = this.drafts.get(id);
     if (!draft || !draft.path || !hasDraftContent(draft)) throw new Error("Write something before saving this page.");
-    this.ensure(draft);
+    this.ensure(draft, !!draft.recordId);
     if (!draft.targetCollectionId) draft = await this.drafts.mutate(() => this.drafts.patch(id, {targetCollectionId: this.connection.id}));
     if (!draft.recordId) {
       if (!draft.createAttempt) {
@@ -208,13 +215,24 @@ export class JournalData {
         if (value.state === "saving" && capture?.baseRevision && capture.recordId === value.record.id && this.capturedEdits.get(id)?.mutationId !== capture.mutationId) {
           this.capturedEdits.set(id, {mutationId: capture.mutationId, baseRevision: capture.baseRevision, body: value.body});
         }
-        const own = witnessedSave(value, this.capturedEdits.get(id));
+        const edit = this.capturedEdits.get(id), submitted = capture?.write?.receipt;
+        if (edit && submitted?.mutation === edit.mutationId && submitted.state === "pending") {
+          const result = submitted.records?.find(record => record.id === value.record.id);
+          if (result) edit.submittedRevision = result.revision;
+        }
+        const own = witnessedSave(value, edit);
         let replaced = false;
         if (completed && !own && (value.state === "saved" || value.state === "saved_on_device" || value.state === "unsaved")) {
           const local = this.drafts.get(id);
+          const sameText = !!local && value.record.body === local.body;
+          const receipt = value.lastReceipt;
+          // Local-only confirmations have no append position. Checkpoint their
+          // exact settled text only when there is no newer edit to rebase.
+          const localSave = sameText && value.record.body === edit?.body && value.state === "saved" && !value.dirty &&
+            receipt?.state === "confirmed" && receipt.status !== "conflicted" && receipt.mutation === edit?.mutationId &&
+            receipt.seq === undefined && !receipt.records?.length;
           // A retained session can finish a capture that predates this lease.
-          // With no capture witness, only an already-known base is safe.
-          replaced = this.capturedEdits.has(id) || !local || value.record.body !== local.body && !matchesDraftBase(local, value.record);
+          replaced = edit ? !localSave : !local || !sameText && !matchesDraftBase(local, value.record);
         }
         if (replaced) {
           // Stop the SDK drive before it can save newer typing onto the unrelated
@@ -237,6 +255,15 @@ export class JournalData {
         this.ensure();
         const snapshot = lease.session.getSnapshot();
         if (snapshot.state === "deleted") return;
+        const stored = this.drafts.get(id);
+        // Older versions could flag a completed save for review. Only a clean,
+        // confirmed read of the original record with exactly the stored text
+        // can clear that flag automatically.
+        if (stored?.reviewRequired && !stored.deletedElsewhere && snapshot.state === "saved" && !snapshot.dirty && !snapshot.recovery &&
+            snapshot.record.state.state === "confirmed" && snapshot.record.body === stored.body) {
+          this.ensure(stored, true);
+          this.drafts.patch(id, {reviewRequired: false, savedBody: stored.body, savedRecordRevision: snapshot.record.revision, pendingRecordRevision: undefined});
+        }
         const latest = this.reconcile(id, snapshot);
         if (latest.reviewRequired) throw new Error(EDITED_ENTRY_NOTICE);
         this.ensure(latest);

@@ -2,6 +2,9 @@
   "name": "editor-native-smoke",
   "private": true,
   "version": "1.0.0",
+  "scripts": {
+    "test:journal": "node --test journal-reload.test.mjs"
+  },
   "dependencies": {
     "axe-core": "4.11.0",
     "playwright": "1.61.1"
