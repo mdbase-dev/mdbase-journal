@@ -77,6 +77,13 @@ export interface JournalPreferences {
 export class JournalDrafts {
   private readonly pins = new Map<string, number>();
   private locked = false;
+  // Renders and save callbacks read the same large note repeatedly. Cache only
+  // its computed hash. Every read still validates the current storage bytes.
+  private lastBodyRevision: {body: string; revision: string} | null = null;
+  private revision(body: string): string {
+    if (this.lastBodyRevision?.body !== body) this.lastBodyRevision = {body, revision: draftRevision(body)};
+    return this.lastBodyRevision.revision;
+  }
   constructor(private readonly storage: DraftStorage, private readonly limits = {maxBytes: 3 * 1024 * 1024, maxDrafts: 256}, private readonly lock?: DraftLock) {}
   /** All browser mutations share one origin lock, including metadata and pruning.
    * Operations are synchronous: no network/SDK await holds the storage lock.
@@ -124,7 +131,7 @@ export class JournalDrafts {
       if (!bytes) return null;
       const data: unknown = JSON.parse(bytes);
       if (!validDraft(data) || data.id !== id) return null;
-      return {...data, revision: draftRevision(data.body)};
+      return {...data, revision: this.revision(data.body)};
     } catch {return null;}
   }
   put(draft: JournalDraft): JournalDraft {
@@ -132,7 +139,7 @@ export class JournalDrafts {
     if (!validDraft(draft)) throw new DraftPersistenceError();
     const existing = this.get(draft.id);
     if (existing && existing.revision !== draft.revision) throw new DraftConflictError();
-    const next = {...draft, revision: draftRevision(draft.body)};
+    const next = {...draft, revision: this.revision(draft.body)};
     const bytes = JSON.stringify(next);
     try {
       this.bound(prefix + draft.id, bytes);
@@ -247,10 +254,12 @@ export class JournalDrafts {
   legacyPendingCount(): number {
     let count = 0;
     try {
-      const imported = new Set(this.list().flatMap(draft => draft.legacyKey ? [draft.legacyKey] : []));
+      let imported: Set<string> | undefined;
       for (let i = 0; i < this.storage.length; i++) {
         const key = this.storage.key(i);
-        if (!key?.startsWith("journal.note.") || imported.has(key)) continue;
+        if (!key?.startsWith("journal.note.")) continue;
+        imported ??= new Set(this.list().flatMap(draft => draft.legacyKey ? [draft.legacyKey] : []));
+        if (imported.has(key)) continue;
         let data: unknown;
         try {data = JSON.parse(this.storage.getItem(key) ?? "null");} catch {continue;}
         if (object(data) && typeof data.body === "string" && data.body.trim() && data.savedBody !== data.body) count++;

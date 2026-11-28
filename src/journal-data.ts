@@ -93,11 +93,12 @@ export class JournalData {
   async entries(types: JournalEntryType[]): Promise<JournalEntry[]> {
     this.ensure();
     const entries: JournalEntry[] = [];
+    const onlyType = types.length === 1 ? types[0] : undefined;
     for await (const page of this.connection.records.pages({types: types.map(type => type.name), limit: 500}, {signal: this.caller.signal})) {
       this.ensure();
       if (!page.complete) throw new Error("Saved entries are still loading. Notes on this device are still available.");
       for (const record of page.records) {
-        const type = types.find(type => record.types.includes(type.name));
+        const type = onlyType ? (record.types.includes(onlyType.name) ? onlyType : undefined) : types.find(type => record.types.includes(type.name));
         const created = type ? record.frontmatter[type.createdField] : null;
         if (typeof created !== "string") continue;
         const createdMs = Date.parse(created);
@@ -107,10 +108,15 @@ export class JournalData {
     }
     // A query can omit a record because its type/date changed. Only an ordinary
     // ID read returning not_found proves deletion; failed reads preserve copies.
-    const listed = new Set(entries.map(entry => entry.id));
-    for (const draft of this.drafts.list()) {
-      if (draft.targetCollectionId !== this.connection.id || !draft.recordId || draft.savedBody === null) continue;
-      if (listed.has(draft.recordId)) {
+    const drafts = this.drafts.list().filter((draft): draft is JournalDraft & {recordId: string} =>
+      draft.targetCollectionId === this.connection.id && draft.recordId !== null && draft.savedBody !== null);
+    const missing = new Set(drafts.map(draft => draft.recordId));
+    for (const entry of entries) {
+      if (!missing.size) break;
+      missing.delete(entry.id);
+    }
+    for (const draft of drafts) {
+      if (!missing.has(draft.recordId)) {
         if (draft.deletedElsewhere) await this.markDeleted(draft.id, draft.recordId, false);
         continue;
       }
