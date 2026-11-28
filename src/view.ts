@@ -55,7 +55,7 @@ export function typesProblem(error: unknown): TypesProblem {
  * subscriptions and borrowed record leases. */
 export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: Mdbase | null): JournalView {
   const element = <T extends HTMLElement>(id: string): T => {
-    const value = document.querySelector<T>(`#${id}`);
+    const value = document.getElementById(id) as T | null;
     if (!value) throw new Error(`Journal is missing ${id}`);
     return value;
   };
@@ -100,21 +100,21 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
   const edited = new Set<string>();
   const preferences = drafts.preferences();
   let folder = preferences.folder;
-  const segmenter = typeof Intl.Segmenter === "function" ? new Intl.Segmenter(undefined, {granularity: "word"}) : null;
+  let segmenter: Intl.Segmenter | undefined;
   let observedCollectionId = mdbase?.getSnapshot().selectedCollectionId ?? null;
   let current = drafts.blank(observedCollectionId);
   try {
     const earlier = drafts.list().filter(draft => !draft.legacyKey && (hasDraftContent(draft) || draft.reviewRequired || draft.deletedElsewhere && draft.body !== draft.savedBody) &&
       (!draft.deletedElsewhere || draft.body !== draft.savedBody) && (!observedCollectionId || draft.targetCollectionId === observedCollectionId))
       .sort((a, b) => Number(a.finished) - Number(b.finished) || b.touchedMs - a.touchedMs)[0];
-    if (earlier) current = drafts.patch(earlier.id, {finished: false});
+    if (earlier) current = earlier.finished ? drafts.patch(earlier.id, {finished: false}) : earlier;
     unpersistedDraft = !earlier;
   } catch {problem = "Earlier notes could not be read on this device. Their text is still preserved.";}
   const entriesDialog = element<HTMLDialogElement>("entries"), entryDate = element<HTMLInputElement>("entry-date");
   const entryList = element("entry-list"), entryStatus = element("entries-status");
   const entryPagination = element("entry-pagination"), entryRange = element("entry-range");
   const newerEntries = element<HTMLButtonElement>("newer-entries"), olderEntries = element<HTMLButtonElement>("older-entries");
-  const entryLabel = new Intl.DateTimeFormat(undefined, {weekday: "short", month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit"});
+  let entryLabel: Intl.DateTimeFormat | undefined;
   let entries: JournalEntry[] = [];
   let entryPage = 0;
   let entriesProblem: string | null = null;
@@ -196,7 +196,25 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     if (caretTop + line > bottom) view.scrollBy(0, caretTop + line - bottom);
     else if (caretTop < top) view.scrollBy(0, caretTop - top);
   }
+  let caretFrame: number | undefined;
+  function scheduleCaret(): void {
+    const view = document.defaultView;
+    if (!view?.requestAnimationFrame || caretFrame !== undefined) return;
+    caretFrame = view.requestAnimationFrame(() => {
+      caretFrame = undefined;
+      if (!disposed) revealCaret();
+    });
+  }
   let countedBody: string | null = null;
+  let countedLines = "", wordsInLines = 0;
+  function countWords(text: string): number {
+    if (!text) return 0;
+    if (typeof Intl.Segmenter !== "function") return text.match(/\S+/g)?.length ?? 0;
+    segmenter ??= new Intl.Segmenter(undefined, {granularity: "word"});
+    let words = 0;
+    for (const part of segmenter.segment(text)) if (part.isWordLike) words++;
+    return words;
+  }
   let renderedDraftId = current.id;
   function renderPage(): void {
     deletedCopyFeedback = "";
@@ -367,10 +385,15 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     element("keys").textContent = /Mac|iPhone|iPad/.test(document.defaultView?.navigator.platform ?? "") ? "⌘↩" : "Ctrl+↩";
     if (current.body !== countedBody) {
       countedBody = current.body;
-      let words = 0;
-      if (segmenter) {
-        for (const part of segmenter.segment(current.body)) if (part.isWordLike) words++;
-      } else words = current.body.match(/\S+/g)?.length ?? 0;
+      // A newline is a word boundary in both counters. While writing the last
+      // paragraph, only that paragraph needs segmenting, including for CJK.
+      const tail = current.body.lastIndexOf("\n") + 1;
+      const lines = current.body.slice(0, tail);
+      if (countedLines !== lines) {
+        wordsInLines = countWords(lines);
+        countedLines = lines;
+      }
+      const words = wordsInLines + countWords(current.body.slice(tail));
       element("word-count").textContent = `${words} word${words === 1 ? "" : "s"}`;
       element("word-count").hidden = words === 0;
     }
@@ -457,6 +480,7 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
       button.dataset.entryId = entry.id;
       if (entry.id === focusedId) refocus = button;
       const date = document.createElement("span"), summary = document.createElement("small");
+      entryLabel ??= new Intl.DateTimeFormat(undefined, {weekday: "short", month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit"});
       date.textContent = entryLabel.format(entry.createdMs);
       summary.textContent = draft?.body.trim().slice(0, 100).split("\n")[0] || entry.path.split("/").pop() || "Journal entry";
       if (draft?.deletedElsewhere) summary.textContent = `Deleted elsewhere · ${summary.textContent || "Your text stays on this device"}`;
@@ -635,7 +659,8 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
                 if (disposed || data !== owned) return;
                 entriesProblem = "Saved entries could not be loaded. Notes on this device are still available.";
               }
-              entriesLoading = false; render();
+              entriesLoading = false;
+              if (entriesDialog.open) renderEntries();
             } while (refreshAgain && !disposed && data === owned);
           })().finally(() => {refreshing = null; if (refreshAgain) void refresh();});
           return refreshing;
@@ -655,7 +680,7 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
             if (disposed || data !== owned) return;
             catalogProblem = null;
             types = value; type = value.find(item => item.name === preferences.entryTypes?.[owned.connection.id]) ?? (value.length === 1 ? value[0]! : null);
-            render(); void save();
+            save();
             void refresh();
           }, error => {
             loadingTypes = false;
@@ -711,11 +736,11 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     }).finally(() => {pendingInputs--; render();});
     fit();
     document.body.classList.toggle("quiet", !!body.trim()); render();
-    revealCaret();
+    scheduleCaret();
   });
   // The keyboard opening shrinks the visual viewport after focus moves to the page.
   const viewport = document.defaultView?.visualViewport;
-  if (viewport) listen(viewport, "resize", () => document.defaultView?.requestAnimationFrame(revealCaret));
+  if (viewport) listen(viewport, "resize", scheduleCaret);
   listen(document, "keydown", event => {const key = event as KeyboardEvent; if ((key.ctrlKey || key.metaKey) && key.key === "Enter" && key.target === page && !document.querySelector("dialog[open]")) {key.preventDefault(); newPage();}});
   listen(element("new-button"), "click", newPage);
   listen(element("start-new-after-deletion"), "click", newPage);
@@ -871,9 +896,11 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     });
   }
   // The shared panel starts the SDK; failures are on the snapshot, shown with their fix.
-  renderPage(); changed(); render();
+  renderPage();
+  if (mdbase) changed(); else render();
   return {currentDraft: () => current, newPage, undoNewPage, dispose() {
     if (disposed) return;
+    if (caretFrame !== undefined) document.defaultView?.cancelAnimationFrame(caretFrame);
     disposed = true; caller.abort(); setupConflictController?.abort(); setupConflictController = null; clearUndo(); unlistenApp(); unlistenData?.(); unlistenStatus?.(); unlistenEntries?.(); opens?.dispose(); data?.release();
     for (const part of mounted) part.unmount();
     // No SDK replacement, physical close or borrowed-client shutdown on disposal.

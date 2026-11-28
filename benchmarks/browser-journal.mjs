@@ -37,9 +37,11 @@ async function open(options = {}, assets = headAssets) {
 async function benchmark(base) {
   const revisions = [{name: "head", assets: headAssets}];
   if (base) revisions.unshift({name: "base", assets: await assetsFor(base)});
-  for (const size of [5000, 10000]) {
+  const pairs = Number(process.env.JOURNAL_BENCH_PAIRS ?? 20);
+  assert(Number.isInteger(pairs) && pairs > 0);
+  for (const size of [100, 10000]) {
     const samples = new Map(revisions.map(({name}) => [name, []]));
-    for (let i = 0; i <= 9; i++) {
+    for (let i = 0; i <= pairs; i++) {
       for (const revision of i % 2 ? revisions.toReversed() : revisions) {
         const page = await open({}, revision.assets);
         try {
@@ -47,13 +49,20 @@ async function benchmark(base) {
             const fixture = await JournalFixture.start(size);
             return {startup: fixture.startup, ...await fixture.sample()};
           }, size);
+          await page.reload();
+          Object.assign(row, await page.evaluate(async size => {
+            const fixture = await JournalFixture.start(size, false, true);
+            return {warmStartup: fixture.startup, previousDay: await fixture.previousDay()};
+          }, size));
           if (i) samples.get(revision.name).push(row);
         } finally {await page.close();}
       }
     }
     for (const [name, rows] of samples) for (const key of Object.keys(rows[0])) {
       const values = rows.map(row => row[key]).sort((a, b) => a - b);
-      console.log(name, size, key, "median", values[4].toFixed(2), "p95", values[8].toFixed(2), "ms");
+      const median = (values[Math.floor((pairs - 1) / 2)] + values[Math.floor(pairs / 2)]) / 2;
+      const p95 = values[Math.ceil(pairs * .95) - 1];
+      console.log(name, size, key, "median", median.toFixed(2), "p95", p95.toFixed(2), "ms");
     }
   }
 }
@@ -73,11 +82,11 @@ async function audit() {
       if (result.violations.length || result.overflow.length) failures++;
     }
     try {
-      await page.evaluate(() => JournalFixture.start(5000).then(() => {}));
+      await page.evaluate(() => JournalFixture.start(10000).then(() => {}));
       await page.addScriptTag({path: require.resolve("axe-core/axe.min.js")});
       await scan("Today");
       await page.locator("#browse-button").click();
-      await page.locator("#entry-range").getByText("1–50 of 5000").waitFor();
+      await page.locator("#entry-range").getByText("1–50 of 10000").waitFor();
       await scan("Picker");
       await page.keyboard.press("Escape");
       // Let the native dialog close event and any app focus handler finish.
@@ -95,6 +104,11 @@ async function audit() {
       await scan("Past entry");
       await page.locator("#page").press("Control+End");
       await page.keyboard.insertText("!");
+      await page.waitForFunction(() => {
+        const page = document.getElementById("page"), style = getComputedStyle(page);
+        const end = page.getBoundingClientRect().bottom - parseFloat(style.paddingBottom);
+        return end <= document.querySelector("body > footer").getBoundingClientRect().top && end > document.querySelector("body > header").getBoundingClientRect().bottom;
+      });
       if (width === 360) {
         const visible = await page.evaluate(() => ["header", ".context", "#menu-button"].every(selector =>
           Number(getComputedStyle(document.querySelector(selector)).opacity) === 1));
@@ -107,7 +121,7 @@ async function audit() {
       await page.keyboard.press("Escape");
       assert.equal(await page.evaluate(() => document.activeElement.id), "menu-button");
       await page.reload();
-      await page.evaluate(() => {localStorage.clear(); return JournalFixture.start(5000, true).then(() => {});});
+      await page.evaluate(() => {localStorage.clear(); return JournalFixture.start(10000, true).then(() => {});});
       await page.locator("#draft-conflict").waitFor();
       await page.addScriptTag({path: require.resolve("axe-core/axe.min.js")});
       await scan("Recovery");

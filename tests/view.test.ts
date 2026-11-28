@@ -106,6 +106,17 @@ test("first-input writing controls reappear when quiet mode ends and reset on a 
   assert.equal(drafts.get(original.id)?.body, "First note");
   view.dispose(); h.window.close();
 });
+test("editing earlier lines or joining paragraphs keeps the locale word count exact", () => {
+  const h = dom(), view = mountJournal(h.window.document, new JournalDrafts(memoryStorage()), null);
+  try {
+    const segmenter = new Intl.Segmenter(undefined, {granularity: "word"});
+    for (const body of ["昨日。\nHello", "昨日。\nHello world", "two earlier words\nHello world", "two earlier wordsHello world", ""]) {
+      h.write(body);
+      const words = [...segmenter.segment(body)].filter(part => part.isWordLike).length;
+      assert.equal(h.window.document.getElementById("word-count")!.textContent, `${words} word${words === 1 ? "" : "s"}`);
+    }
+  } finally {view.dispose(); h.window.close();}
+});
 test("settings dialog has a visible accessible name and its trigger identifies it", () => {
   const h = dom(), menu = h.window.document.getElementById("menu")!;
   const title = h.window.document.getElementById(menu.getAttribute("aria-labelledby")!);
