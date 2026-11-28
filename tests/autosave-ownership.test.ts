@@ -8,8 +8,8 @@ import {mountJournal} from "../src/view.js";
 import {JournalData} from "../src/journal-data.js";
 import {applicationFixture, catalog, deferred, memoryLocks, memoryStorage} from "./support.js";
 const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
-async function until(check: () => boolean): Promise<void> {
-  for (let i = 0; i < 200; i++) {if (check()) return; await new Promise(resolve => setTimeout(resolve, 5));}
+async function until(check: () => boolean, attempts = 200): Promise<void> {
+  for (let i = 0; i < attempts; i++) {if (check()) return; await new Promise(resolve => setTimeout(resolve, 5));}
   assert(check(), "fixture barrier did not arrive");
 }
 async function tabs(delayCatalog = false) {
@@ -285,4 +285,31 @@ for (const hideOwner of [true, false]) test(`a conflict is recoverable from anot
       assert.equal(a.drafts.get(id)?.reviewRequired, false);
     } finally {resumed.release();}
   } finally {active?.release(); editor?.release(); follower?.close(); await t.close();}
+});
+
+test("input queued while the first record lease opens keeps the full note", async () => {
+  const t = await tabs(), {a, f} = t;
+  const opened = deferred<void>(), release = deferred<void>(), unlock = deferred<void>();
+  const sessions = f.records.records, open = sessions.open.bind(sessions);
+  Object.defineProperty(f.records, "records", {configurable: true, value: {...sessions, open: async (...args: Parameters<typeof open>) => {
+    const lease = await open(...args);
+    opened.resolve();
+    await release.promise;
+    return lease;
+  }}});
+  try {
+    a.write("W");
+    await opened.promise;
+    a.write("W2");
+    await until(() => a.drafts.get(a.view.currentDraft().id)?.body === "W2");
+    t.pause(unlock.promise);
+    a.write("W23");
+    release.resolve();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    unlock.resolve();
+    const id = a.view.currentDraft().id;
+    await until(() => !!a.drafts.get(id)?.reviewRequired || a.drafts.get(id)?.savedBody === "W23", 600);
+    assert.equal(!!a.drafts.get(id)?.reviewRequired, false);
+    assert.equal((await f.records.get(a.drafts.get(id)!.recordId!, {include: {body: true}})).body, "W23");
+  } finally {release.resolve(); unlock.resolve(); Reflect.deleteProperty(f.records, "records"); await t.close();}
 });

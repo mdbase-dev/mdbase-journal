@@ -14,7 +14,7 @@ const [bundle, markup, css] = await Promise.all([
 ]);
 
 async function journal(t) {
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({chromiumSandbox: true, executablePath: process.env.JOURNAL_CHROMIUM_PATH});
   t.after(() => browser.close());
   const context = await browser.newContext({timezoneId: "Australia/Melbourne"});
   context.setDefaultTimeout(6000);
@@ -136,4 +136,33 @@ for (const concurrent of [false, true]) test(`offline reload ${concurrent ? "pre
     assert.equal((await draft()).pendingRecordRevision, undefined);
     await noRecovery();
   }
+});
+
+test("typing through the first record open saves every character without flashing recovery", {timeout: 20_000}, async t => {
+  const {backend, page, note, saved, reload, noRecovery} = await journal(t);
+  await backend.evaluate(() => window.journalBackend.holdOpen());
+  await note.pressSequentially("W");
+  await backend.waitForFunction(() => window.journalBackend.waitingForOpen());
+  await note.pressSequentially("2");
+  await page.waitForFunction(() => Object.keys(localStorage).some(key => key.startsWith("journal.native.note.") &&
+    JSON.parse(localStorage.getItem(key)).body === "W2"));
+
+  // Queue the next checkpoint immediately ahead of lease initialization.
+  await backend.evaluate(() => new Promise(held => {
+    void navigator.locks.request("journal.native.drafts", () => new Promise(release => {
+      window.releaseDraftLock = release;
+      held();
+    }));
+  }));
+  await note.pressSequentially("3");
+  await backend.evaluate(() => window.journalBackend.releaseOpen());
+  await backend.waitForFunction(async () => (await navigator.locks.query()).pending
+    .filter(lock => lock.name === "journal.native.drafts").length >= 2);
+  await backend.evaluate(() => window.releaseDraftLock());
+  const id = await saved("W23");
+  await noRecovery();
+  await reload();
+  assert.equal(await saved("W23"), id);
+  assert.equal(await note.inputValue(), "W23");
+  await noRecovery();
 });

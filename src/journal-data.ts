@@ -256,7 +256,6 @@ export class JournalData {
         this.notify();
       });
       this.unsubscriptions.set(id, unsubscribe);
-      this.leases.set(id, lease);
       await this.drafts.mutate(() => {
         this.ensure();
         const snapshot = lease.session.getSnapshot();
@@ -274,6 +273,9 @@ export class JournalData {
         if (latest.reviewRequired) throw new Error(EDITED_ENTRY_NOTICE);
         this.ensure(latest);
         if (snapshot.state === "saved" || snapshot.state === "saved_on_device" || snapshot.state === "unsaved") lease.session.setBody(latest.body);
+        // Queued inputs may use the lease as soon as it is visible. Publish it
+        // under the draft lock after seeding it with all preceding input.
+        this.leases.set(id, lease);
       });
       const snapshot = lease.session.getSnapshot();
       if (snapshot.state === "deleted") {await this.markDeleted(id, snapshot.record.id); throw new Error(DELETED_ENTRY_NOTICE);}
