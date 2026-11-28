@@ -80,12 +80,11 @@ async function audit() {
         const scopes = [document.documentElement, ...document.querySelectorAll("dialog[open], dialog[open] .sheet")];
         const overflow = scopes.filter(el => el.scrollWidth > el.clientWidth + 1).map(el => el.id || el.tagName);
         const scope = document.querySelector("dialog[open]") ?? document;
-        const undersized = matchMedia("(pointer: coarse)").matches
-          ? [...scope.querySelectorAll("button, input, select, a[href]")].filter(el => {
-            const {width, height} = el.getBoundingClientRect();
-            return width && height && (width < 44 || height < 44);
-          }).map(el => el.id || el.className || el.textContent.trim()) : [];
-        const {violations} = await axe.run(document, {runOnly: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]});
+        const undersized = [...scope.querySelectorAll("button, input, select, a[href]")].filter(el => {
+          const {width, height} = el.getBoundingClientRect();
+          return width && height && (width < 44 || height < 44);
+        }).map(el => el.id || el.className || el.textContent.trim());
+        const {violations} = await axe.run(document);
         return {overflow, undersized, violations: violations.map(v => [v.id, v.nodes.map(n => [n.target, n.failureSummary])])};
       });
       console.log(width, colorScheme, name, JSON.stringify(result));

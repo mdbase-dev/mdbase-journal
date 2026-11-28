@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {mock, test} from "node:test";
 import {readFileSync} from "node:fs";
 import {JSDOM} from "jsdom";
-import {draftRevision, DraftPersistenceError, JournalDrafts} from "../src/drafts.js";
+import {draftRevision, JournalDrafts} from "../src/drafts.js";
 import {mountJournal} from "../src/view.js";
 import {createJournalApplication, journalConnection} from "../src/application.js";
 import {applicationFixture, catalog, deferred, memoryStorage, snapshot} from "./support.js";
@@ -130,7 +130,7 @@ test("editing earlier lines or joining paragraphs keeps the locale word count ex
   const h = dom(), view = mountJournal(h.window.document, new JournalDrafts(memoryStorage()), null);
   try {
     const segmenter = new Intl.Segmenter(undefined, {granularity: "word"});
-    for (const body of ["昨日。\nHello", "昨日。\nHello world", "two earlier words\nHello world", "two earlier wordsHello world", ""]) {
+    for (const body of ["昨日。\nHello", "昨日。\nHello world", "two earlier words\nHello world", "two earlier wordsHello world", "Version 1.2, later. OK!", "foo.bar? yes", ""]) {
       h.write(body);
       const words = [...segmenter.segment(body)].filter(part => part.isWordLike).length;
       assert.equal(h.window.document.getElementById("word-count")!.textContent, `${words} word${words === 1 ? "" : "s"}`);
@@ -364,8 +364,8 @@ test("routine autosave is only the dot; not syncing is a notice; problems stay l
     assert.equal(button.classList.contains("notice"), true); assert.equal(button.classList.contains("routine"), false);
     assert.equal(dot.className, "dot");
   } finally {view.dispose(); f.close(); h.window.close();}
-  const local = dom(), drafts = new JournalDrafts(memoryStorage()), quiet = mountJournal(local.window.document, drafts, null);
-  const fail = mock.method(drafts, "put", () => {throw new DraftPersistenceError();});
+  const local = dom(), storage = memoryStorage(), drafts = new JournalDrafts(storage), quiet = mountJournal(local.window.document, drafts, null);
+  const fail = mock.method(storage, "setItem", () => {throw new Error("Storage full");});
   try {
     local.write("Unsaved");
     await until(() => /cannot preserve/.test(local.window.document.getElementById("status")!.textContent!) || undefined);

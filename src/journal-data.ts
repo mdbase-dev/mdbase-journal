@@ -10,8 +10,8 @@ const orderedTimestamp = /^\d{4}-(?:(?:0[1-9]|1[0-2])-(?:0[1-9]|1\d|2[0-8])|(?:0
 class HistoryEntry implements JournalEntry {
   private instant: number | undefined;
   private readonly zone: string | null;
-  constructor(readonly id: string, readonly created: string, readonly path: string, largePage: boolean) {
-    this.zone = largePage && orderedTimestamp.test(created) ? (created.endsWith("Z") ? "Z" : created.slice(-6)) : null;
+  constructor(readonly id: string, readonly created: string, readonly path: string) {
+    this.zone = orderedTimestamp.test(created) ? (created.endsWith("Z") ? "Z" : created.slice(-6)) : null;
     if (this.zone === null) this.instant = Date.parse(created);
   }
   get valid(): boolean {return !Number.isNaN(this.instant);}
@@ -116,11 +116,8 @@ export class JournalData {
     let count = 0;
     const pageSize = 500;
     const onlyType = types.length === 1 ? types[0] : undefined;
-    for await (const page of this.connection.records.pages({types: types.map(type => type.name), limit: pageSize}, {signal: this.caller.signal})) {
-      this.ensure();
-      if (!page.complete) throw new Error("Saved entries are still loading. Notes on this device are still available.");
-      const largePage = page.records.length === pageSize;
-      for (const record of page.records) {
+    function appendPage(records: readonly RecordView[]): void {
+      for (const record of records) {
         const type = onlyType ? (record.types.includes(onlyType.name) ? onlyType : undefined) : types.find(type => record.types.includes(type.name));
         const created = type ? record.frontmatter[type.createdField] : null;
         if (typeof created !== "string") continue;
@@ -130,13 +127,18 @@ export class JournalData {
         if (prior && prior.id === record.id && prior.created === created && prior.path === record.path) {
           if (source !== previous.source) source.push(prior);
         } else {
-          const entry = new HistoryEntry(record.id, created, record.path, largePage);
+          const entry = new HistoryEntry(record.id, created, record.path);
           if (!entry.valid) continue;
           if (source === previous.source) source = source.slice(0, count);
           source.push(entry);
         }
         count++;
       }
+    }
+    for await (const page of this.connection.records.pages({types: types.map(type => type.name), limit: pageSize}, {signal: this.caller.signal})) {
+      this.ensure();
+      if (!page.complete) throw new Error("Saved entries are still loading. Notes on this device are still available.");
+      appendPage(page.records);
     }
     if (count < source.length) source = source.slice(0, count);
     // A query can omit a record because its type/date changed. Only an ordinary
