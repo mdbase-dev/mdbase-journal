@@ -228,8 +228,7 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     }
     const observed = data?.snapshot(current.id);
     if (observed && observed.body === page.value) displayedRecordRevision = observed.record.revision;
-    conflicted = conflicted || current.reviewRequired === true || observed?.state === "conflict";
-    element("draft-conflict").hidden = !conflicted && !current.deletedElsewhere;
+    element("draft-conflict").hidden = !(conflicted || current.reviewRequired || observed?.state === "conflict" || current.deletedElsewhere);
     element("draft-conflict").setAttribute("aria-label", current.deletedElsewhere ? "Deleted entry" : "Conflicting note");
     element("draft-conflict").querySelector("p")!.textContent = current.deletedElsewhere ? DELETED_ENTRY_NOTICE : "This note changed elsewhere. Copy your text before using the saved version.";
     if (!current.deletedElsewhere) deletedCopyFeedback = "";

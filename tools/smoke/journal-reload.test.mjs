@@ -1,0 +1,139 @@
+import assert from "node:assert/strict";
+import {readFile} from "node:fs/promises";
+import {test} from "node:test";
+import {fileURLToPath} from "node:url";
+import {build} from "esbuild";
+import {chromium} from "playwright";
+
+const root = fileURLToPath(new URL("../../", import.meta.url));
+const origin = "http://localhost";
+const [bundle, markup, css] = await Promise.all([
+  build({absWorkingDir: root, entryPoints: ["tests/fixtures/journal-browser.ts"], bundle: true, format: "esm", write: false}),
+  readFile(new URL("../../public/index.html", import.meta.url), "utf8"),
+  readFile(new URL("../../public/journal.css", import.meta.url), "utf8"),
+]);
+
+async function journal(t) {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const context = await browser.newContext({timezoneId: "Australia/Melbourne"});
+  context.setDefaultTimeout(6000);
+  // The fixture serves the shell even when Chromium is offline. The SDK's
+  // protocol replica lives in the opener and survives real page reloads.
+  const routes = new Map([
+    ["/fixture", ["text/html", '<button onclick="window.open(\'/\')">Open Journal</button><script type="module" src="/journal.js"></script>']],
+    ["/", ["text/html", markup]],
+    ["/journal.js", ["text/javascript", bundle.outputFiles[0].text]],
+    ["/journal.css", ["text/css", css]],
+  ]);
+  await context.route(`${origin}/**`, route => {
+    const asset = routes.get(new URL(route.request().url()).pathname);
+    return asset ? route.fulfill({contentType: asset[0], body: asset[1]}) : route.fulfill({status: 404});
+  });
+  await context.route("https://**/*", route => route.abort());
+  const backend = await context.newPage();
+  await backend.goto(`${origin}/fixture`);
+  await backend.waitForFunction(() => !!window.journalBackend);
+  const opened = backend.waitForEvent("popup");
+  await backend.getByRole("button", {name: "Open Journal"}).click();
+  const page = await opened, note = page.getByRole("textbox", {name: "Note"});
+  const dialogs = [];
+  page.on("dialog", async dialog => {dialogs.push(dialog.type()); await dialog.accept();});
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  t.after(() => assert.deepEqual(errors, []));
+  await page.waitForFunction(() => window.journalMounted);
+  const draft = () => page.evaluate(() => {
+    const key = Object.keys(localStorage).find(key => key.startsWith("journal.native.note."));
+    return JSON.parse(localStorage.getItem(key));
+  });
+  async function saved(body) {
+    await page.waitForFunction(() => document.getElementById("status").textContent === "Saved").catch(async error => {
+      const local = await draft();
+      const record = local?.recordId ? await backend.evaluate(id => window.journalBackend.read(id), local.recordId) : null;
+      assert.fail(`${error.message}\n${JSON.stringify({status: await page.locator("#status").textContent(), local, record})}`);
+    });
+    const local = await draft();
+    const record = await backend.evaluate(id => window.journalBackend.read(id), local.recordId);
+    assert.deepEqual(record, {body, state: "confirmed"});
+    assert.equal(local.savedBody, body);
+    return local.recordId;
+  }
+  async function reload() {
+    await page.reload();
+    await page.waitForFunction(() => window.journalMounted);
+  }
+  async function noRecovery() {
+    assert.equal(await page.locator("#draft-conflict").isHidden(), true);
+    assert.equal(await page.evaluate(() => window.recoveryShows), 0);
+    assert.deepEqual(dialogs, []);
+  }
+  return {backend, context, page, note, draft, saved, reload, noRecovery, dialogs};
+}
+
+test("a confirmed edit reloads without beforeunload or changed-elsewhere recovery", {timeout: 20_000}, async t => {
+  const {backend, page, note, saved, reload, noRecovery, dialogs} = await journal(t);
+  await note.click();
+  assert.equal(await page.evaluate(() => navigator.userActivation.hasBeenActive), true);
+  await note.fill("Opening draft");
+  const id = await saved("Opening draft");
+  const body = "JN207_BASE_01\nExactly this text\n";
+  await note.fill(body);
+  const settled = () => page.waitForFunction(body => {
+    const key = Object.keys(localStorage).find(key => key.startsWith("journal.native.note."));
+    const draft = JSON.parse(localStorage.getItem(key));
+    return draft?.body === body && (draft.savedBody === body && document.getElementById("status").textContent === "Saved" ||
+      draft.reviewRequired && !document.getElementById("draft-conflict").hidden);
+  }, body);
+  await settled();
+  assert.deepEqual(await backend.evaluate(recordId => window.journalBackend.read(recordId), id), {body, state: "confirmed"});
+  const beforeReload = await page.evaluate(() => window.recoveryShows);
+  await reload();
+  await settled();
+  const afterReload = await page.evaluate(() => window.recoveryShows);
+  assert.deepEqual({dialogs, beforeReload, afterReload}, {dialogs: [], beforeReload: 0, afterReload: 0});
+  assert.equal(await saved(body), id);
+  assert.equal(await note.inputValue(), body);
+  await noRecovery();
+});
+
+for (const concurrent of [false, true]) test(`offline reload ${concurrent ? "preserves a draft over a different remote edit" : "reconnects without flashing recovery"}`, {timeout: 20_000}, async t => {
+  const {backend, context, page, note, draft, saved, reload, noRecovery, dialogs} = await journal(t);
+  await note.click();
+  await note.fill("JN207_BASE_01");
+  const id = await saved("JN207_BASE_01");
+
+  await backend.evaluate(() => window.journalBackend.offline());
+  await context.setOffline(true);
+  const body = "JN207_OFFLINE_EDIT\nKeep the offline text\n";
+  await note.fill(body);
+  await page.waitForFunction(() => Object.keys(localStorage).some(key => key.startsWith("journal.native.note.") && JSON.parse(localStorage.getItem(key)).pendingRecordRevision));
+  await noRecovery();
+  await reload();
+  assert.equal(await page.evaluate(() => navigator.onLine), false);
+  assert.equal(await note.inputValue(), body);
+  await noRecovery();
+
+  if (concurrent) await backend.evaluate(recordId => window.journalBackend.editElsewhere(recordId, "A different device edit"), id);
+  await backend.evaluate(() => window.journalBackend.reconnect());
+  await context.setOffline(false);
+  if (concurrent) {
+    const banner = page.getByRole("region", {name: "Conflicting note"});
+    await banner.waitFor({state: "visible"});
+    assert.match(await banner.innerText(), /This note changed elsewhere/);
+    assert.equal(await note.inputValue(), body);
+    assert.equal((await draft()).body, body);
+    assert.equal((await draft()).reviewRequired, true);
+    assert.deepEqual(await backend.evaluate(recordId => window.journalBackend.read(recordId), id), {body: "A different device edit", state: "confirmed"});
+    await note.click();
+    await reload();
+    await banner.waitFor({state: "visible"});
+    assert.equal(await note.inputValue(), body);
+    assert.deepEqual(dialogs, ["beforeunload"]);
+  } else {
+    assert.equal(await saved(body), id);
+    assert.equal(await note.inputValue(), body);
+    assert.equal((await draft()).pendingRecordRevision, undefined);
+    await noRecovery();
+  }
+});
