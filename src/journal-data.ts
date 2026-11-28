@@ -10,8 +10,8 @@ const orderedTimestamp = /^\d{4}-(?:(?:0[1-9]|1[0-2])-(?:0[1-9]|1\d|2[0-8])|(?:0
 class HistoryEntry implements JournalEntry {
   private instant: number | undefined;
   private readonly zone: string | null;
-  constructor(readonly id: string, readonly created: string, readonly path: string) {
-    this.zone = orderedTimestamp.test(created) ? (created.endsWith("Z") ? "Z" : created.slice(-6)) : null;
+  constructor(readonly id: string, readonly created: string, readonly path: string, largePage: boolean) {
+    this.zone = largePage && orderedTimestamp.test(created) ? (created.endsWith("Z") ? "Z" : created.slice(-6)) : null;
     if (this.zone === null) this.instant = Date.parse(created);
   }
   get valid(): boolean {return !Number.isNaN(this.instant);}
@@ -117,6 +117,7 @@ export class JournalData {
     const pageSize = 500;
     const onlyType = types.length === 1 ? types[0] : undefined;
     function appendPage(records: readonly RecordView[]): void {
+      const largePage = records.length === pageSize;
       for (const record of records) {
         const type = onlyType ? (record.types.includes(onlyType.name) ? onlyType : undefined) : types.find(type => record.types.includes(type.name));
         const created = type ? record.frontmatter[type.createdField] : null;
@@ -127,7 +128,7 @@ export class JournalData {
         if (prior && prior.id === record.id && prior.created === created && prior.path === record.path) {
           if (source !== previous.source) source.push(prior);
         } else {
-          const entry = new HistoryEntry(record.id, created, record.path);
+          const entry = new HistoryEntry(record.id, created, record.path, largePage);
           if (!entry.valid) continue;
           if (source === previous.source) source = source.slice(0, count);
           source.push(entry);

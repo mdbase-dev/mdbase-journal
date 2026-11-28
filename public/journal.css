@@ -43,7 +43,7 @@ body.typing:not(.quiet) .hint,body.undo .hint,body.retry .hint,.hint:focus-withi
 #browse-button { min-width:0; text-align:left; }
 /* The dialog supplies the width. Its rows still determine the sheet height. */
 #entries .sheet { contain:layout inline-size; }
-#entry-list { max-height:45vh; overflow:auto; contain:layout; }
+#entry-list { max-height:45vh; overflow:auto; overflow-anchor:none; }
 #entry-list button { display:block; width:100%; text-align:left; min-height:44px; margin:0; padding:12px 0; border-bottom:1px solid var(--faint); }
 #entry-list button:nth-child(n+6) { content-visibility:auto; contain-intrinsic-block-size:auto 40px; }
 #entry-list small { display:block; margin-top:4px; color:var(--muted); overflow-wrap:anywhere; }

@@ -61,6 +61,7 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
   };
   const page = element<HTMLTextAreaElement>("page");
   const menu = element<HTMLDialogElement>("menu");
+  const conflictText = element("draft-conflict").querySelector("p")!;
   const copyFeedback = element("deleted-copy-feedback");
   const typeChoice = element<HTMLSelectElement>("entry-type");
   const status = element("status");
@@ -263,7 +264,8 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     if (observed && observed.body === page.value) displayedRecordRevision = observed.record.revision;
     element("draft-conflict").hidden = !(conflicted || current.reviewRequired || observed?.state === "conflict" || current.deletedElsewhere);
     element("draft-conflict").setAttribute("aria-label", current.deletedElsewhere ? "Deleted entry" : "Conflicting note");
-    element("draft-conflict").querySelector("p")!.textContent = current.deletedElsewhere ? DELETED_ENTRY_NOTICE : "This note changed elsewhere. Copy your text before using the saved version.";
+    const conflictMessage = current.deletedElsewhere ? DELETED_ENTRY_NOTICE : "This note changed elsewhere. Copy your text before using the saved version.";
+    if (conflictText.textContent !== conflictMessage) conflictText.textContent = conflictMessage;
     if (!current.deletedElsewhere) deletedCopyFeedback = "";
     copyFeedback.hidden = !deletedCopyFeedback;
     if (copyFeedback.textContent !== deletedCopyFeedback) copyFeedback.textContent = deletedCopyFeedback;
@@ -400,11 +402,14 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     noticeElement.textContent = setupConflictNotice ?? "";
     renderWriting();
   }
+  const wordCount = element("word-count");
+  const newButton = element("new-button"), undoButton = element("undo-button");
   function renderWriting(): void {
     document.body.classList.toggle("typing", !!current.body.trim());
     document.body.classList.toggle("undo", !!undoId);
-    element("new-button").hidden = !hasDraftContent(current) || !!current.deletedElsewhere;
-    element("undo-button").hidden = !undoId;
+    const hideNew = !hasDraftContent(current) || !!current.deletedElsewhere;
+    if (newButton.hidden !== hideNew) newButton.hidden = hideNew;
+    if (undoButton.hidden !== !undoId) undoButton.hidden = !undoId;
     if (current.body !== countedBody) {
       countedBody = current.body;
       // A newline is a word boundary in both counters. While writing the last
@@ -416,8 +421,9 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
         countedLines = lines;
       }
       const words = wordsInLines + countWords(current.body.slice(tail));
-      element("word-count").textContent = `${words} word${words === 1 ? "" : "s"}`;
-      element("word-count").hidden = words === 0;
+      const label = `${words} word${words === 1 ? "" : "s"}`;
+      if (wordCount.textContent !== label) wordCount.textContent = label;
+      if (wordCount.hidden !== (words === 0)) wordCount.hidden = words === 0;
     }
   }
   function newPage(): void {transaction(() => {
@@ -536,9 +542,8 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
   }
   function browse(): void {
     entryDate.value = ""; entryPage = 0; entriesProblem = null; entriesLoading = !!data;
-    entryList.scrollTop = 0;
-    // Let the native dialog focus its heading before laying out the rows.
     if (!entriesDialog.open) entriesDialog.showModal();
+    entryList.scrollTop = 0;
     renderEntries();
     // The ready connection can arrive before its catalog. Its completion below
     // refreshes this sheet; never mistake that interval for an empty journal.
@@ -607,11 +612,16 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
   listen(element("browse-button"), "click", () => browse());
   listen(element("previous-day"), "click", () => {void adjacentDay(-1);});
   listen(element("next-day"), "click", () => {void adjacentDay(1);});
-  listen(entryDate, "input", () => {entryPage = 0; entryList.scrollTop = 0; renderEntries();});
+  listen(entryDate, "input", () => {
+    entryPage = 0;
+    renderEntries();
+    entryList.scrollTop = 0;
+  });
   function moveEntryPage(offset: number): void {
     entryPage += offset;
+    entryList.scrollTop = 0;
     renderEntries();
-    entryList.querySelector("button")?.focus();
+    entryList.querySelector("button")?.focus({preventScroll: true});
   }
   listen(newerEntries, "click", () => moveEntryPage(-1));
   listen(olderEntries, "click", () => moveEntryPage(1));
