@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import {execFileSync} from "node:child_process";
 import {readFile} from "node:fs/promises";
 import {createRequire} from "node:module";
 import {fileURLToPath} from "node:url";
@@ -68,6 +69,48 @@ async function benchmark(base, startupOnly) {
       console.log(name, size, key, "median", median.toFixed(2), "p95", p95.toFixed(2), "ms");
     }
   }
+}
+async function pickerRevisit(base, first) {
+  assert(base && ["base", "head"].includes(first), "Pass the baseline checkout and base or head");
+  const sha = cwd => execFileSync("git", ["rev-parse", "HEAD"], {cwd, encoding: "utf8"}).trim();
+  const clean = cwd => execFileSync("git", ["status", "--porcelain"], {cwd, encoding: "utf8"}).trim() === "";
+  assert(clean(root) && clean(base), "Benchmark requires clean candidate and baseline checkouts");
+  console.log(JSON.stringify({baselineSha: sha(base), candidateSha: sha(root)}));
+  const assets = [await assetsFor(base), headAssets];
+  const warmups = 16, pairs = 60;
+  let regressed = false;
+  for (const size of [32, 1000, 10000]) {
+    const pages = [];
+    const samples = [[], []];
+    try {
+      for (const asset of assets) {
+        const page = await open({}, asset);
+        pages.push(page);
+        await page.evaluate(async size => {
+          globalThis.samplePicker = await (await JournalFixture.start(size)).pickerRevisit();
+        }, size);
+      }
+      for (let round = 0; round < warmups + pairs; round++) {
+        const start = (round + Number(first === "head")) % 2;
+        const snapshots = [];
+        for (const side of [start, 1 - start]) {
+          const result = await pages[side].evaluate(() => globalThis.samplePicker());
+          snapshots[side] = result.snapshots;
+          if (round >= warmups) samples[side].push(result.elapsed / result.snapshots.length);
+        }
+        assert.deepEqual(snapshots[0], snapshots[1]);
+      }
+    } finally {
+      for (const page of pages) await page.close();
+    }
+    const [baseline, candidate] = samples.map(values => {
+      values.sort((a, b) => a - b);
+      return [(values[pairs / 2 - 1] + values[pairs / 2]) / 2, values[Math.ceil(pairs * .95) - 1]];
+    });
+    console.log(JSON.stringify({first, size, warmups, pairs, baseline, candidate}));
+    if (candidate.some((value, index) => value >= baseline[index])) regressed = true;
+  }
+  assert(!regressed, "Every candidate median and p95 must improve");
 }
 async function audit() {
   let failures = 0;
@@ -165,6 +208,7 @@ async function audit() {
 try {
   console.log("Chromium", browser.version());
   if (process.argv[2] === "axe") await audit();
+  else if (process.argv[2] === "picker-revisit") await pickerRevisit(process.argv[3], process.argv[4]);
   else if (["bench", "bench-startup"].includes(process.argv[2])) await benchmark(process.argv[3], process.argv[2] === "bench-startup");
-  else throw Error("Choose bench, bench-startup or axe");
+  else throw Error("Choose bench, bench-startup, picker-revisit or axe");
 } finally {await browser.close();}

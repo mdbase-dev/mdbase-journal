@@ -72,7 +72,32 @@ export async function start(size, recovery = false, returning = false) {
     el("entry-list").getBoundingClientRect();
     return performance.now() - before;
   }
-  return {startup, initialHydration, previousDay, returningPicker, async sample() {
+  async function pickerRevisit() {
+    const date = el("entry-date"), list = el("entry-list"), status = el("entries-status");
+    el("browse-button").click();
+    await until(() => list.childElementCount === Math.min(size, 50) && !status.textContent);
+    return () => {
+      const snapshots = [];
+      let elapsed = 0;
+      for (let i = 0; i < 16; i++) {
+        for (const value of [pastDate, ""]) {
+          const before = performance.now();
+          date.value = value;
+          date.dispatchEvent(new Event("input"));
+          elapsed += performance.now() - before;
+          if (list.childElementCount !== (value ? 1 : Math.min(size, 50))) throw Error("Wrong date results");
+          snapshots.push({
+            date: date.value, rows: list.innerHTML, status: status.textContent,
+            range: el("entry-range").textContent, paginationHidden: el("entry-pagination").hidden,
+            disabled: [el("newer-entries").disabled, el("older-entries").disabled],
+            focus: document.activeElement.id, scroll: list.scrollTop,
+          });
+        }
+      }
+      return {elapsed, snapshots};
+    };
+  }
+  return {startup, initialHydration, previousDay, returningPicker, pickerRevisit, async sample() {
     const data = new JournalData(mdbase.connection(client.collection), drafts);
     const h = performance.now();
     const history = await data.entries([{name: type, createdField: "created"}]);
