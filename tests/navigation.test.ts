@@ -106,6 +106,66 @@ test("large entry history keeps pagination bounded and date filtering can reach 
     assert.equal(view.currentDraft().body, "Page 1");
   } finally {view.dispose(); window.close();}
 });
+test("turning the picker page opens the displayed local draft with its full recovery text", () => {
+  const {window} = new JSDOM(html);
+  const {document} = window, drafts = new JournalDrafts(memoryStorage());
+  const excerpt = "Cafe\u0301 👩🏽‍🌾 日本語";
+  const body = excerpt + "\n" + "x".repeat(55_000 - Buffer.byteLength(excerpt) - 1);
+  const local = drafts.put({...drafts.blank(null, new Date(2025, 3, 6)), body, reviewRequired: true,
+    deletedElsewhere: true, finished: true});
+  for (let offset = -49; offset <= 50; offset++) {
+    if (!offset) continue;
+    drafts.put({...drafts.blank(null, new Date(2025, 3, 6 + offset)), body: String(offset), finished: true});
+  }
+  const view = mountJournal(document, drafts, null);
+  const dialog = document.querySelector<HTMLDialogElement>("#entries")!;
+  dialog.showModal = () => dialog.setAttribute("open", "");
+  dialog.close = () => dialog.removeAttribute("open");
+  try {
+    document.getElementById("browse-button")!.click();
+    const first = document.querySelector<HTMLButtonElement>("#entry-list button")!;
+    document.getElementById("older-entries")!.click();
+    assert.equal(document.activeElement, first);
+    assert.equal(first.dataset.entryId, local.id);
+    assert.equal(first.querySelector("small")!.textContent, "Deleted elsewhere · " + excerpt);
+    first.click();
+    assert.equal(view.currentDraft().id, local.id);
+    assert.equal(view.currentDraft().body, body);
+    assert.equal(view.currentDraft().reviewRequired, true);
+    assert.equal(document.activeElement?.id, "page");
+  } finally {view.dispose(); window.close();}
+});
+
+test("an older failed open cannot enable a pending button on the next picker page", async () => {
+  const f = await applicationFixture(), {window} = new JSDOM(html);
+  const {document} = window;
+  const rows = Array.from({length: 100}, (_, i) => ({id: String(i), createdMs: 100 - i,
+    created: new Date(100 - i).toISOString(), path: `journal/${i}.md`}));
+  const lookup = mock.method(JournalData.prototype, "entries", async () => rows);
+  const requests = [deferred<never>(), deferred<never>()];
+  const resume = mock.method(JournalData.prototype, "resume", (entry: JournalEntry) => requests[entry.id === "0" ? 0 : 1]!.promise);
+  const view = mountJournal(document, new JournalDrafts(memoryStorage()), f.mdbase);
+  const dialog = document.querySelector<HTMLDialogElement>("#entries")!;
+  dialog.showModal = () => dialog.setAttribute("open", "");
+  const first = () => document.querySelector<HTMLButtonElement>("#entry-list button")!;
+  try {
+    document.getElementById("browse-button")!.click();
+    for (let i = 0; i < 100 && !first(); i++) await new Promise(resolve => setTimeout(resolve, 5));
+    const pending = first();
+    pending.click();
+    assert(pending.disabled);
+    document.getElementById("older-entries")!.click();
+    assert.equal(first().dataset.entryId, "50");
+    first().click();
+    requests[0]!.reject(new Error("unavailable"));
+    await Promise.resolve();
+    assert(first().disabled);
+    requests[1]!.reject(new Error("unavailable"));
+    await Promise.resolve();
+    assert.equal(first().disabled, false);
+  } finally {view.dispose(); resume.mock.restore(); lookup.mock.restore(); window.close(); await f.fixture.close();}
+});
+
 test("date filtering across 10k entries uses local midnight and hides rows shadowed by a draft", async () => {
   const f = await applicationFixture();
   const {window} = new JSDOM(html, {url: "https://journal.fixture/"});

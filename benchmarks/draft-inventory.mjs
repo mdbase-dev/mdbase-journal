@@ -8,8 +8,9 @@ import {pathToFileURL} from "node:url";
 import {build} from "esbuild";
 import {JSDOM} from "jsdom";
 
-const [baseRef, headRef = "HEAD"] = process.argv.slice(2);
-assert(baseRef, "Usage: node benchmarks/draft-inventory.mjs BASE_SHA [HEAD_SHA]");
+const [baseRef, headRef = "HEAD", pickerFirst] = process.argv.slice(2);
+assert(baseRef && [undefined, "base", "head"].includes(pickerFirst),
+  "Usage: node benchmarks/draft-inventory.mjs BASE_SHA [HEAD_SHA [base|head]] (specify a starting side for picker-only runs)");
 process.env.TZ = "Australia/Melbourne";
 const git = (...args) => execFileSync("git", args);
 const commits = [baseRef, headRef].map(ref => git("rev-parse", "--verify", ref + "^{commit}").toString().trim());
@@ -94,7 +95,7 @@ function quantile(values, q) {
 
 try {
   const versions = await Promise.all(commits.map((commit, i) => load(commit, String(i))));
-  console.log(JSON.stringify({base: commits[0], head: commits[1], node: process.version, warmups, pairs}));
+  console.log(JSON.stringify({base: commits[0], head: commits[1], node: process.version, pickerFirst, warmups, pairs}));
   let regressed = false;
   for (const size of [100, 1000, 10000]) {
     const sdk = await versions[0].applicationFixture(), records = history(size);
@@ -104,12 +105,12 @@ try {
     const sides = [];
     try {
       for (const version of versions) sides.push(await fixture(version, sdk, records));
-      for (const metric of ["list", "first", "refresh", "older", "newer"]) {
+      for (const metric of (pickerFirst ? ["older", "newer"] : ["list", "first", "refresh", "older", "newer"])) {
         const samples = [[], []];
         for (let round = 0; round < warmups + pairs; round++) {
           if (metric === "newer") for (const side of sides) side.older();
           const results = [];
-          for (const i of round % 2 ? [1, 0] : [0, 1]) {
+          for (const i of (round + Number(pickerFirst === "head")) % 2 ? [1, 0] : [0, 1]) {
             const start = performance.now();
             results[i] = await sides[i][metric]();
             const elapsed = performance.now() - start;
