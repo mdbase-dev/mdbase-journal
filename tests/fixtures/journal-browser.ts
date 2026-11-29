@@ -12,10 +12,19 @@ async function createBackend() {
   const {fixture} = app, replica = fixture.replica(), reader = fixture.client();
   const original = app.connection(reader.collection)!;
   const initialSnapshot = app.getSnapshot();
+  let revoked = false;
+  let approveInstallation: (() => void) | undefined;
+  let installation = original.scope.installation;
   let opening: Promise<void> | undefined;
   let resume: (() => void) | undefined;
   let waiting = false;
   return {
+    revokeInstallation() {revoked = true;},
+    approve(collectionId: string) {
+      if (collectionId !== original.id || !approveInstallation) throw new Error("No request for this collection");
+      approveInstallation();
+      approveInstallation = undefined;
+    },
     holdOpen() {opening = new Promise<void>(resolve => {resume = resolve;});},
     waitingForOpen() {return waiting;},
     releaseOpen() {resume?.(); opening = undefined;},
@@ -28,10 +37,23 @@ async function createBackend() {
         return lease;
       }}});
       metadataOnlyReceipts(records, {maxWaitMs: 200});
+      const connection = () => ({...original, scope: {...original.scope, installation}, records, files: records.files});
+      const removed = {...initialSnapshot, status: "blocked" as const, problem: "installation_removed",
+        collections: [], removedScopeIds: [original.id]};
       const {mdbase, controls} = createApplicationFixture({declaration: fixture.controls.declaration,
-        initialSnapshot, connections: [{...original, records, files: records.files}]});
+        initialSnapshot: revoked ? removed : initialSnapshot, connections: revoked ? [] : [connection()]});
+      controls.setHandler("approve", ({collectionId}) => {
+        if (!revoked || collectionId !== original.id) throw new Error("Expected approval for the revoked collection");
+        approveInstallation = () => {
+          installation = crypto.randomUUID();
+          revoked = false;
+          controls.setConnections([connection()]);
+          controls.publishSnapshot(initialSnapshot);
+        };
+        return {...removed, status: "authorizing", problem: null};
+      });
       // The application fixture derives sync only when its snapshot changes.
-      const unlisten = records.onStatus(() => controls.publishSnapshot(initialSnapshot));
+      const unlisten = records.onStatus(() => {if (!revoked) controls.publishSnapshot(initialSnapshot);});
       return {mdbase, close() {unlisten(); controls.close(); records.close();}};
     },
     offline() {replica.setOnline(false);},

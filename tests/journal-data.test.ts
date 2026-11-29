@@ -139,7 +139,7 @@ test("protected original readback refuses Saved and recovery retains the origina
     assert.equal(drafts.get(draft.id)?.recordId, attempt.recordId); assert.equal(drafts.get(draft.id)?.path, "protected.md");
   } finally {get.mock.restore(); create.mock.restore(); data.release(); h.close();}
 });
-test("same collection under another account or installation cannot acquire an original draft", async () => {
+test("same collection under another account cannot acquire an original draft", async () => {
   const h = await applicationFixture(), drafts = new JournalDrafts(memoryStorage()), draft = drafts.create(h.connection.id);
   drafts.patch(draft.id, {path: "scoped.md", body: "Private"});
   const original = new JournalData(h.connection, drafts);
@@ -152,6 +152,55 @@ test("same collection under another account or installation cannot acquire an or
       assert.equal(get.mock.callCount(), 0); assert.equal(create.mock.callCount(), 0);
     } finally {get.mock.restore(); create.mock.restore(); other.release();}
   } finally {original.release(); h.close();}
+});
+test("replacement installations cannot claim an unconfirmed create or an outstanding edit", async () => {
+  const h = await applicationFixture({confirmed: false}), drafts = new JournalDrafts(memoryStorage());
+  const {id} = drafts.put({...drafts.blank(h.connection.id), body: "Original", path: "original.md"});
+  const original = new JournalData(h.connection, drafts);
+  const rotated = {...h.connection, scope: {...h.connection.scope, installation: crypto.randomUUID()}};
+  const replacement = new JournalData(rotated, drafts);
+  try {
+    await original.open(id, journalEntryTypes(catalog())[0]!);
+    const attempt = drafts.get(id)!.createAttempt;
+    assert.equal(drafts.get(id)?.savedBody, null);
+    await assert.rejects(replacement.open(id), /original signed-in device/);
+    h.replica.setOnline(true); h.replica.confirmAll();
+    await original.flush(id);
+    assert.equal(drafts.get(id)?.savedBody, "Original");
+    original.release();
+    const lease = await replacement.open(id);
+    assert.equal(drafts.get(id)?.recordInstallation, rotated.scope.installation);
+    assert.deepEqual(drafts.get(id)?.createAttempt, attempt);
+
+    h.replica.setOnline(false);
+    await replacement.setBody(id, "Pending edit");
+    await lease.session.flush({timeoutMs: 100});
+    assert.ok(drafts.get(id)?.pendingRecordRevision);
+    replacement.release();
+    const old = new JournalData(h.connection, drafts), reopened = new JournalData(rotated, drafts);
+    try {
+      await assert.rejects(old.open(id), /original signed-in device/);
+      assert.equal((await reopened.open(id)).session.getSnapshot().state, "saved_on_device");
+      assert.equal(drafts.get(id)?.body, "Pending edit");
+    } finally {old.release(); reopened.release();}
+  } finally {original.release(); replacement.release(); await h.fixture.close();}
+});
+test("reapproval checks a retained local edit against the live original before autosaving", async () => {
+  const h = await applicationFixture(), drafts = new JournalDrafts(memoryStorage());
+  const {id} = drafts.put({...drafts.blank(h.connection.id), body: "Original", path: "changed.md"});
+  const original = new JournalData(h.connection, drafts);
+  const replacement = new JournalData({...h.connection, scope: {...h.connection.scope, installation: crypto.randomUUID()}}, drafts);
+  try {
+    await original.open(id, journalEntryTypes(catalog())[0]!);
+    const recordId = drafts.get(id)!.recordId!;
+    original.release();
+    drafts.patch(id, {body: "Local follow-up"});
+    h.replica.editElsewhere(recordId, {body: "Outside edit"});
+    await assert.rejects(replacement.open(id), /changed elsewhere/);
+    assert.equal(drafts.get(id)?.reviewRequired, true);
+    assert.equal(drafts.get(id)?.body, "Local follow-up");
+    assert.equal((await h.records.get(recordId, {include: {body: true}})).body, "Outside edit");
+  } finally {original.release(); replacement.release(); await h.fixture.close();}
 });
 test("stale displayed native text cannot use a fresh SDK revision, including after reload", async () => {
   const h = await applicationFixture(), drafts = new JournalDrafts(memoryStorage());
