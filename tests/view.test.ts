@@ -161,6 +161,33 @@ for (const fallback of [false, true]) test(`paragraph word counts survive pastes
     }
   } finally {view.dispose(); h.window.close(); if (fallback) Object.defineProperty(Intl, "Segmenter", descriptor);}
 });
+for (const fallback of [false, true]) test(`a large note recounts localized line edits exactly (fallback=${fallback})`, () => {
+  const segmenter = new Intl.Segmenter(undefined, {granularity: "word"});
+  const descriptor = Object.getOwnPropertyDescriptor(Intl, "Segmenter")!;
+  if (fallback) Object.defineProperty(Intl, "Segmenter", {...descriptor, value: undefined});
+  const h = dom(), storage = memoryStorage(), view = mountJournal(h.window.document, new JournalDrafts(storage), null);
+  const count = h.window.document.getElementById("word-count")!;
+  const unit = "Cafe\u0301 👩🏽‍🌾 昨日 ภาษาไทย 1.2.\n";
+  const unchanged = unit.repeat(Math.floor((55_000 - Buffer.byteLength("ab\ncd\nTail")) / (2 * Buffer.byteLength(unit))));
+  const tail = "Tail".padEnd(55_000 - Buffer.byteLength(unchanged) * 2 - Buffer.byteLength("ab\ncd\n"), "x");
+  const original = `${unchanged}ab\ncd\n${unchanged}${tail}`;
+  assert.equal(Buffer.byteLength(original), 55_000);
+  try {
+    for (const body of [original, original.replace("ab\ncd", "abcd"), original.replace("ab\ncd", "a\u0301\n👩🏻‍💻\nไทย"),
+      "Changed start.\n" + original.slice(unit.length), original, original.slice(unit.length),
+      original.replace(`${unit}${tail}`, `different\n${tail}`),
+      "Replacement with unrelated lines.\n".repeat(1800), "First word\nLast word", "", original]) {
+      h.write(body);
+      let words = 0;
+      if (fallback) words = body.match(/\S+/g)?.length ?? 0;
+      else for (const part of segmenter.segment(body)) if (part.isWordLike) words++;
+      assert.equal(count.textContent, `${words} word${words === 1 ? "" : "s"}`);
+      assert.equal(count.hidden, words === 0);
+      const {id} = view.currentDraft();
+      assert.equal(JSON.parse(storage.getItem(`journal.native.note.${id}`)!).body, body);
+    }
+  } finally {view.dispose(); h.window.close(); if (fallback) Object.defineProperty(Intl, "Segmenter", descriptor);}
+});
 test("settings dialog has a visible accessible name and its trigger identifies it", () => {
   const h = dom(), menu = h.window.document.getElementById("menu")!;
   const title = h.window.document.getElementById(menu.getAttribute("aria-labelledby")!);

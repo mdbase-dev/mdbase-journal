@@ -7,9 +7,9 @@ import {pathToFileURL} from "node:url";
 import {build} from "esbuild";
 import {JSDOM} from "jsdom";
 
-const [baseRef, headRef, first] = process.argv.slice(2);
-assert(baseRef && headRef && ["base", "head"].includes(first),
-  "Usage: node benchmarks/paragraph-input.mjs BASE_SHA HEAD_SHA base|head");
+const [baseRef, headRef, first, suite = "append"] = process.argv.slice(2);
+assert(baseRef && headRef && ["base", "head"].includes(first) && ["append", "recount"].includes(suite),
+  "Usage: node benchmarks/paragraph-input.mjs BASE_SHA HEAD_SHA base|head [append|recount]");
 const git = (...args) => execFileSync("git", args);
 const commits = [baseRef, headRef].map(ref => git("rev-parse", "--verify", ref + "^{commit}").toString().trim());
 git("diff", "--quiet", ...commits, "--", "package-lock.json", "tests/support.ts", "public/index.html");
@@ -58,6 +58,36 @@ function bodyOf(unit) {
   return prefix + "a".repeat(55_000 - Buffer.byteLength(prefix));
 }
 
+function* appendCases() {
+  for (const [shape, unit] of [
+    ["ascii-lines", "Morning walk by the creek.\n"],
+    ["unicode-lines", "Cafe\u0301 👩🏽‍🌾 昨日 ภาษาไทย.\n"],
+    ["unicode-paragraph", "Cafe\u0301 👩🏽‍🌾 昨日 ภาษาไทย. "],
+  ]) {
+    const body = bodyOf(unit);
+    yield {shape, edit: "Return", body, next: body + "\n"};
+    yield {shape, edit: "paste", body, next: body + "\nFirst line.\n日本語 👩🏽‍🌾"};
+  }
+}
+
+function* recountCases() {
+  for (const [shape, unit] of [
+    ["ascii-lines", "Morning walk by the creek.\n"],
+    ["unicode-lines", "Cafe\u0301 👩🏽‍🌾 昨日 ภาษาไทย.\n"],
+    ["cjk-lines", "ここで日記を書いています。昨日は散歩をしました。\n"],
+    ["unicode-long-lines", "Cafe\u0301 👩🏽‍🌾 昨日 ภาษาไทย. ".repeat(150) + "\n"],
+  ]) {
+    const body = bodyOf(unit);
+    const start = body.lastIndexOf("\n", Math.floor(body.length / 2)) + 1;
+    const boundary = body.indexOf("\n", start), last = body.lastIndexOf("\n");
+    const replacement = shape === "ascii-lines" ? "A changed line." : "Cafe\u0301 昨日。 👩🏽‍🌾";
+    yield {shape, edit: "replace-middle", body, next: body.slice(0, start) + replacement + body.slice(boundary)};
+    yield {shape, edit: "join-middle", body, next: body.slice(0, boundary) + body.slice(boundary + 1)};
+    yield {shape, edit: "paste-start", body, next: replacement + "\n" + replacement + "\n" + body};
+    yield {shape, edit: "edit-last-complete-line", body, next: body.slice(0, last) + " Two words" + body.slice(last)};
+  }
+}
+
 function quantiles(samples) {
   samples.sort((a, b) => a - b);
   return [0.5, 0.95].map(q => samples[Math.ceil(samples.length * q) - 1]);
@@ -65,34 +95,28 @@ function quantiles(samples) {
 
 try {
   const versions = await Promise.all(commits.map((c, i) => load(c, String(i))));
-  console.log(JSON.stringify({commits, first, node: process.version, icu: process.versions.icu, warmups, pairs}));
+  console.log(JSON.stringify({commits, first, suite, node: process.version, icu: process.versions.icu, warmups, pairs}));
   let regressed = false;
-  for (const [shape, unit] of [
-    ["ascii-lines", "Morning walk by the creek.\n"],
-    ["unicode-lines", "Cafe\u0301 👩🏽‍🌾 昨日 ภาษาไทย.\n"],
-    ["unicode-paragraph", "Cafe\u0301 👩🏽‍🌾 昨日 ภาษาไทย. "],
-  ]) {
-    const body = bodyOf(unit);
-    for (const [edit, suffix] of [["Return", "\n"], ["paste", "\nFirst line.\n日本語 👩🏽‍🌾"]]) {
-      const sides = versions.map(version => fixture(version, body));
-      const samples = [[], []], next = body + suffix;
-      try {
-        for (let round = 0; round < warmups + pairs; round++) {
-          const startSide = (round + Number(first === "head")) % 2;
-          for (const i of [startSide, 1 - startSide]) {
-            sides[i].write(body);
-            const start = performance.now();
-            sides[i].write(next);
-            const elapsed = performance.now() - start;
-            if (round >= warmups) samples[i].push(elapsed);
-          }
-          assert.deepEqual(sides[0].snapshot(next), sides[1].snapshot(next));
+  for (const {shape, edit, body, next} of suite === "recount" ? recountCases() : appendCases()) {
+    assert.equal(Buffer.byteLength(body), 55_000);
+    const sides = versions.map(version => fixture(version, body));
+    const samples = [[], []];
+    try {
+      for (let round = 0; round < warmups + pairs; round++) {
+        const startSide = (round + Number(first === "head")) % 2;
+        for (const i of [startSide, 1 - startSide]) {
+          sides[i].write(body);
+          const start = performance.now();
+          sides[i].write(next);
+          const elapsed = performance.now() - start;
+          if (round >= warmups) samples[i].push(elapsed);
         }
-      } finally {for (const side of sides) side.close();}
-      const [base, head] = samples.map(quantiles);
-      console.log(JSON.stringify({shape, edit, base, head}));
-      if (head.some((value, i) => value > base[i])) regressed = true;
-    }
+        assert.deepEqual(sides[0].snapshot(next), sides[1].snapshot(next));
+      }
+    } finally {for (const side of sides) side.close();}
+    const [base, head] = samples.map(quantiles);
+    console.log(JSON.stringify({shape, edit, base, head}));
+    if (head.some((value, i) => value > base[i])) regressed = true;
   }
   assert(!regressed, "A candidate median or p95 exceeded its baseline");
 } finally {await rm(scratch, {recursive: true, force: true});}
