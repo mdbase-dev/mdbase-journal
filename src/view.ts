@@ -18,6 +18,10 @@ const app = {name: "Journal"};
 const entriesPerPage = 50;
 type PickerEntry = JournalEntry & {draft?: JournalDraft};
 
+function setText(node: HTMLElement, value: string): void {
+  if (node.textContent !== value) node.textContent = value;
+}
+
 function dayBounds(year: number, month: number, day: number): [start: number, end: number] {
   const midnight = (day: number) => {
     const local = new Date(0);
@@ -156,8 +160,8 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
       .finally(() => {retrying.delete(id); render();});
   }
   function retryButton(button: HTMLButtonElement, id: string): void {
-    button.textContent = retrying.has(id) ? "Retrying…" : "Retry saving";
-    button.disabled = retrying.has(id);
+    setText(button, retrying.has(id) ? "Retrying…" : "Retry saving");
+    button.toggleAttribute("disabled", retrying.has(id));
   }
   /** Only a storage refusal is reported as one. Anything else (a connection
    * change that failed part way, say) leaves the stored text untouched, so it
@@ -283,16 +287,16 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     }
     const observed = data?.snapshot(current.id);
     if (observed && observed.body === current.body && observed.body === page.value) displayedRecordRevision = observed.record.revision;
-    element("draft-conflict").hidden = !(conflicted || current.reviewRequired || observed?.state === "conflict" || current.deletedElsewhere);
+    element("draft-conflict").toggleAttribute("hidden", !(conflicted || current.reviewRequired || observed?.state === "conflict" || current.deletedElsewhere));
     element("draft-conflict").setAttribute("aria-label", current.deletedElsewhere ? "Deleted entry" : "Conflicting note");
     const conflictMessage = current.deletedElsewhere ? DELETED_ENTRY_NOTICE : "This note changed elsewhere. Copy your text before using the saved version.";
-    if (conflictText.textContent !== conflictMessage) conflictText.textContent = conflictMessage;
+    setText(conflictText, conflictMessage);
     if (!current.deletedElsewhere) deletedCopyFeedback = "";
-    copyFeedback.hidden = !deletedCopyFeedback;
-    if (copyFeedback.textContent !== deletedCopyFeedback) copyFeedback.textContent = deletedCopyFeedback;
-    element("start-new-after-deletion").hidden = !current.deletedElsewhere;
-    element("use-saved-version").hidden = !!current.deletedElsewhere;
-    element<HTMLButtonElement>("use-saved-version").disabled = !!current.deletedElsewhere || current.reviewRequired === true && !data;
+    copyFeedback.toggleAttribute("hidden", !deletedCopyFeedback);
+    setText(copyFeedback, deletedCopyFeedback);
+    element("start-new-after-deletion").toggleAttribute("hidden", !current.deletedElsewhere);
+    element("use-saved-version").toggleAttribute("hidden", !!current.deletedElsewhere);
+    element("use-saved-version").toggleAttribute("disabled", !!current.deletedElsewhere || current.reviewRequired === true && !data);
     const state = snapshot();
     const phase = state?.phase ?? null;
     const name = phase && "collection" in phase ? phase.collection.displayName :
@@ -337,7 +341,7 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     if (warning) tone = "alert";
     const statusMessage = warning ? `${message} · ${warning.message}` : message;
     // Updating identical text can announce the same live status on every edit.
-    if (status.textContent !== statusMessage) status.textContent = statusMessage;
+    setText(status, statusMessage);
     const statusButton = element("status-button");
     statusButton.classList.toggle("routine", tone === "routine");
     statusButton.classList.toggle("notice", tone === "notice");
@@ -347,12 +351,12 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     status.setAttribute("role", problem ? "alert" : "status");
     // The button's own name: what pressing it does, then the current status.
     statusButton.setAttribute("aria-label", `${problem && data ? "Save again" : "Journal settings"}. ${message}`);
-    const openId = phase?.kind === "ready" ? phase.collectionId : null;
     const other = unresolved.filter(draft => draft.targetCollectionId && draft.targetCollectionId !== state?.selectedCollectionId).length;
     const legacy = drafts.legacyPendingCount();
     const countLabel = `${unresolved.length} note${unresolved.length === 1 ? "" : "s"} on this device${other ? `; ${other} waiting for another collection` : ""}${legacy ? `; ${legacy} earlier prototype note${legacy === 1 ? "" : "s"} preserved separately` : ""}`;
-    if (pending.textContent !== countLabel) pending.textContent = countLabel;
-    element("pending-row").hidden = !unresolved.length && !legacy && !memoryOnly;
+    setText(pending, countLabel);
+    element("pending-row").toggleAttribute("hidden", !unresolved.length && !legacy && !memoryOnly);
+    const openId = phase?.kind === "ready" ? phase.collectionId : null;
     const details = element("pending-details");
     if (unresolved.length || details.childElementCount) details.replaceChildren(...unresolved.map(draft => {
       const row = document.createElement("div"); row.className = "pending-entry";
@@ -375,24 +379,24 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
       return row;
     }));
     // The header switcher appears once signed in; signing in starts in settings.
-    switcherHost.hidden = !phase || ["starting", "signed_out", "unavailable", "closed"].includes(phase.kind);
+    switcherHost.toggleAttribute("hidden", !phase || ["starting", "signed_out", "unavailable", "closed"].includes(phase.kind));
     if (typeChoice.options.length !== types.length + 1 || types.some((item, index) => typeChoice.options[index + 1]?.value !== item.name)) {
       const option = (label: string, value: string) => {const item = document.createElement("option"); item.textContent = label; item.value = value; return item;};
       typeChoice.replaceChildren(option("Choose a type…", ""), ...types.map(item => option(item.name, item.name)));
     }
     typeChoice.value = type?.name ?? "";
-    element("type-row").hidden = types.length < 2;
+    element("type-row").toggleAttribute("hidden", types.length < 2);
     if (!switcherHost.hidden && mdbase && !switcher) switcher = mountCollectionUi(switcherHost, {part: "switcher", variant: "compact", mdbase, app});
     const retryCurrent = recovering(current.id), retryElement = element<HTMLButtonElement>("retry-button");
-    retryElement.hidden = !retryCurrent; retryButton(retryElement, current.id);
+    retryElement.toggleAttribute("hidden", !retryCurrent); retryButton(retryElement, current.id);
     document.body.classList.toggle("retry", retryCurrent);
-    element("menu-connection").textContent = openId && catalogProblem ? `${catalogProblem.title}. ${catalogProblem.detail}` :
-      openId ? `Notes save to ${name}.` : "Notes stay on this device until a collection is open.";
+    setText(element("menu-connection"), openId && catalogProblem ? `${catalogProblem.title}. ${catalogProblem.detail}` :
+      openId ? `Notes save to ${name}.` : "Notes stay on this device until a collection is open.");
     const recovery = element("setup-conflict-recovery");
     // The shared panel still owns normal setup and its collection navigation.
     // While Journal reviews a conflict, hide the shared replacement controls.
     element("collection-panel").toggleAttribute("data-journal-recovery", !!setupConflictController || !!setupConflict);
-    recovery.hidden = !setupConflict;
+    recovery.toggleAttribute("hidden", !setupConflict);
     if (setupConflict) {
       element("setup-conflict-guidance").textContent = setupConflictGuidanceText(setupConflict);
       const restoreButton = element<HTMLButtonElement>("restore-setup-definition");
@@ -413,8 +417,8 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
       feedback.textContent = setupConflictFeedback ?? "";
     }
     const noticeElement = element("setup-conflict-notice");
-    noticeElement.hidden = !setupConflictNotice || !!setupConflict;
-    noticeElement.textContent = setupConflictNotice ?? "";
+    noticeElement.toggleAttribute("hidden", !setupConflictNotice || !!setupConflict);
+    setText(noticeElement, setupConflictNotice ?? "");
     renderWriting();
   }
   const wordCount = element("word-count");
@@ -559,7 +563,7 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
   function browse(): void {
     entryDate.value = ""; entryPage = 0; entriesProblem = null; entriesLoading = !!data;
     if (!entriesDialog.open) entriesDialog.showModal();
-    entryList.scrollTop = 0;
+    else entryList.scrollTop = 0;
     renderEntries();
     // The ready connection can arrive before its catalog. Its completion below
     // refreshes this sheet; never mistake that interval for an empty journal.
@@ -630,8 +634,8 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
   listen(element("next-day"), "click", () => {void adjacentDay(1);});
   listen(entryDate, "input", () => {
     entryPage = 0;
-    renderEntries();
     entryList.scrollTop = 0;
+    renderEntries();
   });
   function moveEntryPage(offset: number): void {
     entryPage += offset;
@@ -778,7 +782,7 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
           loadTypes();
           // Record changes invalidate an active feed. Routine sync status
           // notifications also arrive during typing, without changing history.
-          if (!historyLoaded || watch.state !== "active") void refresh(false);
+          if (!historyLoaded || watch.state !== "active") void refresh();
         });
         void watch.ready.catch(() => {/* Next status change or browsing retries the read. */});
         loadTypes();

@@ -329,7 +329,8 @@ export class JournalData {
         const latest = this.reconcile(id, snapshot);
         if (latest.reviewRequired) throw new Error(EDITED_ENTRY_NOTICE);
         this.ensure(latest);
-        if (snapshot.body !== latest.body && (snapshot.state === "saved" || snapshot.state === "saved_on_device" || snapshot.state === "unsaved")) {
+        const alreadySaved = snapshot.state === "saved" && !snapshot.dirty && !snapshot.recovery && snapshot.body === latest.body;
+        if (!alreadySaved && (snapshot.state === "saved" || snapshot.state === "saved_on_device" || snapshot.state === "unsaved")) {
           lease.session.setBody(latest.body);
         }
         // Queued inputs may use the lease as soon as it is visible. Publish it
