@@ -373,10 +373,10 @@ export class JournalData {
       // It owns the text it observed, not a fresh revision of that newer draft.
       const latest = this.drafts.get(id);
       if (latest?.revision !== expectedRevision) return;
+      this.ensure(latest ?? undefined);
       // The view checkpoints input before handing it to the lease. Only a new
       // body needs a durable write here. Both paths still verify the SDK source.
-      const draft = latest?.body === body ? latest : this.drafts.patch(id, {body, touchedMs: Date.now()});
-      this.ensure(draft);
+      if (latest?.body !== body) this.drafts.patch(id, {body, touchedMs: Date.now()});
       if (this.problems.has(id)) throw new Error(this.problems.get(id));
       const session = this.leases.get(id)?.session;
       const actual = session?.getSnapshot();
