@@ -515,7 +515,7 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
   }
   let displayedRows: PickerEntry[] = [];
   let displayedMemoryOnly: boolean | null = null;
-  function renderEntries(localDrafts?: readonly JournalDraft[]): void {
+  function renderEntries(localDrafts?: readonly JournalDraft[], pageTurn = false): void {
     let rows: PickerEntry[] = [];
     try {
       const [year, month, day] = entryDate.value.split("-").map(Number);
@@ -542,17 +542,28 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     displayedMemoryOnly = memoryOnly;
     const focusedId = entryList.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.entryId : null;
     let refocus: HTMLButtonElement | undefined;
-    entryList.replaceChildren(...visible.map(entry => {
+    // On an explicit page turn focus moves to the first result. Rebind the
+    // mounted rows, except when a disabled button belongs to a pending open.
+    const reuse = pageTurn && entryList.childElementCount === visible.length && !entryList.querySelector("button:disabled");
+    const buttons = visible.map((entry, index) => {
       const draft = entry.draft;
-      const button = document.createElement("button"); button.type = "button";
+      const button = reuse ? entryList.children[index] as HTMLButtonElement : document.createElement("button");
+      if (!reuse) button.type = "button";
       button.dataset.entryId = entry.id;
       if (entry.id === focusedId) refocus = button;
-      const summary = document.createElement("small");
       entryLabel ??= new Intl.DateTimeFormat(undefined, {weekday: "short", month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit"});
-      button.textContent = entryLabel.format(entry.createdMs);
-      summary.textContent = draft?.body.trim().slice(0, 100).split("\n")[0] || entry.path.split("/").pop() || "Journal entry";
-      if (draft?.deletedElsewhere) summary.textContent = `Deleted elsewhere · ${summary.textContent || "Your text stays on this device"}`;
-      button.append(summary); button.disabled = memoryOnly;
+      const label = entryLabel.format(entry.createdMs);
+      const excerpt = draft?.body.trim().slice(0, 100).split("\n")[0] || entry.path.split("/").pop() || "Journal entry";
+      const summary = draft?.deletedElsewhere ? `Deleted elsewhere · ${excerpt}` : excerpt;
+      if (reuse) {
+        button.firstChild!.nodeValue = label;
+        button.lastElementChild!.firstChild!.nodeValue = summary;
+      } else {
+        const small = document.createElement("small");
+        small.textContent = summary;
+        button.append(label, small);
+      }
+      button.disabled = memoryOnly;
       button.onclick = () => {
         if (draft) {restoreDraft(draft.id, closeEntries); return;}
         const owned = data;
@@ -564,7 +575,8 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
         }, () => {if (!disposed && data === owned) {button.disabled = memoryOnly; entriesProblem = "This entry could not be opened. Your current page is unchanged."; renderEntries();}});
       };
       return button;
-    }));
+    });
+    if (!reuse) entryList.replaceChildren(...buttons);
     if (focusedId) (refocus ?? element("entries-title")).focus({preventScroll: true});
   }
   function browse(): void {
@@ -647,7 +659,7 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
   function moveEntryPage(offset: number): void {
     entryPage += offset;
     entryList.scrollTop = 0;
-    renderEntries();
+    renderEntries(undefined, true);
     entryList.querySelector("button")?.focus({preventScroll: true});
   }
   listen(newerEntries, "click", () => moveEntryPage(-1));
