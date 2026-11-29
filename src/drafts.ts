@@ -46,7 +46,7 @@ export function hasDraftContent(draft: JournalDraft): boolean {
 export type DraftStorage = Pick<Storage, "getItem" | "setItem" | "removeItem" | "key" | "length">;
 const prefix = "journal.native.note.";
 const checkpointPrefix = "journal.native.pending.";
-interface StoredDraft {bytes: string; draft: JournalDraft}
+interface StoredDraft {bytes: string; draft: JournalDraft; flat?: boolean}
 interface Checkpoint {
   draft: JournalDraft;
   requireExisting: boolean;
@@ -311,7 +311,10 @@ export class JournalDrafts {
         const id = key.slice(prefix.length);
         const stored = this.read(id, this.listed?.get(id));
         if (!stored) continue;
-        result.push(structuredClone(stored.draft));
+        // Validated JSON can include extension fields. Share only immutable
+        // field values, and classify the snapshot once per durable byte change.
+        stored.flat ??= Object.values(stored.draft).every(value => value === null || typeof value !== "object");
+        result.push(stored.flat ? {...stored.draft} : structuredClone(stored.draft));
         // Only this inventory survives until the next list. A hit still reads
         // the slot and compares all durable bytes, including peer metadata.
         listedBytes += 2 * (key.length + stored.bytes.length);
