@@ -239,6 +239,7 @@ export class JournalDrafts {
     this.requireLock();
     let removed = 0;
     for (const draft of this.list()) {
+      if (!this.canPrune(draft, now)) continue;
       const key = prefix + draft.id, bytes = this.storage.getItem(key), current = this.get(draft.id);
       if (!current || !this.canPrune(current, now) || this.storage.getItem(key) !== bytes) continue;
       this.storage.removeItem(key);
@@ -250,6 +251,12 @@ export class JournalDrafts {
   /** Evict only old, finished, confirmed native copies, never unsaved
    * text, imported text, pinned SDK leases, or another application's storage. */
   private bound(key: string, bytes: string, prune = true): void {
+    // A fresh journal usually has only the current note. Skip the quota
+    // inventory when replacing that single key, including its full UTF-16 cost.
+    const length = this.storage.length;
+    if ((length === 0 || length === 1 && this.storage.key(0) === key) &&
+        2 * (key.length + bytes.length) <= this.limits.maxBytes &&
+        (key.startsWith(prefix) ? 1 : 0) <= this.limits.maxDrafts) return;
     const entries = new Map<string, string>();
     for (let i = 0; i < this.storage.length; i++) {
       const name = this.storage.key(i);

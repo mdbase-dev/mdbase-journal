@@ -48,10 +48,10 @@ export class DraftOpens {
   // Hold ownership for the lifetime of the SDK lease. Waiting tabs recover the
   // latest stored text when its owner closes, never a prefix captured on status.
   request(id: string, type?: JournalEntryType, viewed = false, edited = false): void {
-    if (this.disposed || !this.isCurrent()) return;
+    if (this.disposed || !this.isCurrent() || this.jobs.has(id) || this.data.snapshot(id)) return;
     const draft = this.drafts.get(id);
     if (!draft || draft.deletedElsewhere || draft.legacyKey || !hasDraftContent(draft) || (draft.reviewRequired || draft.body === draft.savedBody) && (!viewed || !draft.recordId) ||
-        draft.targetCollectionId && draft.targetCollectionId !== this.data.connection.id || this.data.snapshot(id) || this.jobs.has(id)) return;
+        draft.targetCollectionId && draft.targetCollectionId !== this.data.connection.id) return;
     this.types.set(id, type);
     if (!this.owns(id)) {
       if (this.locks) {
