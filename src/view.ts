@@ -1,3 +1,6 @@
+import {editorLayout} from "./editor-layout.js";
+import {wordCounter} from "./word-count.js";
+import {dayBounds, entryButtonRenderer, visibleEntries, type PickerEntry} from "./entry-picker.js";
 import {describeDiagnostic, describeError, type Mdbase, type MdbaseSnapshot} from "@mdbase-dev/sdk";
 import {mountCollectionUi, type MountedCollectionUi} from "@mdbase-dev/ui/collections";
 import {journalConnection} from "./application.js";
@@ -16,30 +19,9 @@ import {
 export interface JournalView {dispose(): void; currentDraft(): JournalDraft; newPage(): void; undoNewPage(): void}
 const app = {name: "Journal"};
 const entriesPerPage = 50;
-type PickerEntry = JournalEntry & {draft?: JournalDraft};
 
 function setText(node: HTMLElement, value: string): void {
   if (node.textContent !== value) node.textContent = value;
-}
-
-function dayBounds(year: number, month: number, day: number): [start: number, end: number] {
-  const midnight = (day: number) => {
-    const local = new Date(0);
-    local.setFullYear(year, month, day);
-    return local.setHours(0, 0, 0, 0);
-  };
-  return [midnight(day), midnight(day + 1)];
-}
-
-/** JournalData returns newest first, so a date filter can skip unrelated entries. */
-function firstOlderThan(entries: readonly JournalEntry[], time: number): number {
-  let start = 0, end = entries.length;
-  while (start < end) {
-    const middle = Math.floor((start + end) / 2);
-    if (entries[middle]!.createdMs >= time) start = middle + 1;
-    else end = middle;
-  }
-  return start;
 }
 
 interface TypesProblem {readonly title: string; readonly detail: string}
@@ -109,7 +91,6 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
   const edited = new Set<string>();
   const preferences = drafts.preferences();
   let folder = preferences.folder;
-  let segmenter: Intl.Segmenter | undefined;
   let observedCollectionId = mdbase?.getSnapshot().selectedCollectionId ?? null;
   let current = drafts.blank(observedCollectionId);
   try {
@@ -134,8 +115,7 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
   const entryList = element("entry-list"), entryStatus = element("entries-status");
   const entryPagination = element("entry-pagination"), entryRange = element("entry-range");
   const newerEntries = element<HTMLButtonElement>("newer-entries"), olderEntries = element<HTMLButtonElement>("older-entries");
-  let entryLabel: Intl.DateTimeFormat | undefined;
-  const savedEntryText = new WeakMap<JournalEntry, {label: string; summary: string}>();
+  const renderEntryButton = entryButtonRenderer(document);
   let pageLabel: Intl.DateTimeFormat | undefined;
   let entries: JournalEntry[] = [];
   let entryPage = 0;
@@ -179,100 +159,9 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     });
   }
   function clearUndo(): void {undoId = null; if (undoTimer !== null) clearTimeout(undoTimer); undoTimer = null;}
-  /** Grow the page to its text without moving the reader. Measuring through
-   * `auto` briefly shortens the document, and the browser clamps the scroll
-   * position to it; on a phone that drops the caret behind the keyboard. */
-  const autoHeight = document.defaultView?.CSS?.supports("field-sizing", "content");
-  function fit(): void {
-    if (autoHeight) return;
-    const view = document.defaultView, y = view?.scrollY ?? 0;
-    page.style.height = "auto";
-    page.style.height = `${Math.max(240, page.scrollHeight)}px`;
-    if (view && view.scrollY !== y) view.scrollTo(view.scrollX, y);
-  }
-  /** Keep a collapsed caret clear of the header, the footer and an on-screen
-   * keyboard. The page never scrolls itself (it grows), so the document does. */
-  function revealCaret(): void {
-    const view = document.defaultView, viewport = view?.visualViewport;
-    if (!view || !viewport || document.activeElement !== page || page.selectionStart !== page.selectionEnd) return;
-    const style = view.getComputedStyle(page), rect = page.getBoundingClientRect();
-    const line = parseFloat(style.lineHeight);
-    // An intrinsically sized page taller than its minimum ends at its last
-    // line. Appending there needs no second layout of the full note.
-    const caretTop = autoHeight && page.selectionEnd === page.value.length && rect.height > parseFloat(style.minHeight) + 1
-      ? rect.bottom - parseFloat(style.paddingBottom) - line : rect.top + caretOffset();
-    function caretOffset(): number {
-      const mirror = document.createElement("div"), caret = document.createElement("span");
-      for (const name of ["boxSizing", "width", "paddingTop", "paddingLeft", "paddingRight", "borderTopWidth", "borderLeftWidth", "borderRightWidth", "fontFamily", "fontSize", "fontWeight", "fontStyle", "fontVariationSettings", "fontOpticalSizing", "letterSpacing", "wordSpacing", "lineHeight", "textIndent", "textTransform", "tabSize"] as const) mirror.style[name] = style[name];
-      Object.assign(mirror.style, {position: "absolute", top: "0", left: "0", visibility: "hidden", borderStyle: "solid", borderColor: "transparent", whiteSpace: "pre-wrap", overflowWrap: "break-word"});
-      mirror.textContent = page.value.slice(0, page.selectionEnd);
-      caret.textContent = "​"; mirror.append(caret); document.body.append(mirror);
-      const offset = caret.offsetTop;
-      mirror.remove();
-      return offset;
-    }
-    const top = Math.max(viewport.offsetTop, element("menu-button").closest("header")!.getBoundingClientRect().bottom);
-    const bottom = Math.min(viewport.offsetTop + viewport.height, element("status-button").closest("footer")!.getBoundingClientRect().top) - 8;
-    if (caretTop + line > bottom) view.scrollBy(0, caretTop + line - bottom);
-    else if (caretTop < top) view.scrollBy(0, caretTop - top);
-  }
-  let caretFrame: number | undefined;
-  function scheduleCaret(): void {
-    const view = document.defaultView;
-    if (!view?.requestAnimationFrame || caretFrame !== undefined) return;
-    caretFrame = view.requestAnimationFrame(() => {
-      caretFrame = undefined;
-      if (!disposed) revealCaret();
-    });
-  }
+  const {fit, scheduleCaret} = editorLayout(page, caller.signal);
+  const countWords = wordCounter();
   let countedBody: string | null = null;
-  let countedLines = "", wordsInLines = 0, countedWords = 0;
-  function countWords(text: string): number {
-    if (!text) return 0;
-    if (typeof Intl.Segmenter !== "function") return text.match(/\S+/g)?.length ?? 0;
-    // For plain ASCII words separated by whitespace or sentence endings,
-    // the Unicode word boundaries are unambiguous. Joined punctuation,
-    // non-ASCII scripts and other text still use the locale segmenter.
-    if (!/[^a-zA-Z0-9.,!? \t\n\r]|[a-zA-Z0-9][.,][a-zA-Z0-9]/.test(text)) {
-      let words = 0;
-      let inWord = false;
-      for (let index = 0; index < text.length; index++) {
-        const code = text.charCodeAt(index);
-        // In the checked alphabet, only '?' separates words above '0'.
-        const wordCharacter = code >= 48 && code !== 63;
-        if (wordCharacter && !inWord) words++;
-        inWord = wordCharacter;
-      }
-      return words;
-    }
-    segmenter ??= new Intl.Segmenter(undefined, {granularity: "word"});
-    let words = 0;
-    for (const part of segmenter.segment(text)) if (part.isWordLike) words++;
-    return words;
-  }
-  function recountEditedLines(previous: string, next: string, words: number): number {
-    // On large notes, reuse the complete lines on either side of an edit.
-    // Counting both versions of the changed span is only worthwhile when
-    // that span is small compared with a full recount.
-    const limit = Math.min(previous.length, next.length);
-    if (limit < 4096) return countWords(next);
-    const block = 1024;
-    let prefix = 0;
-    while (prefix + block <= limit && previous.slice(prefix, prefix + block) === next.slice(prefix, prefix + block)) prefix += block;
-    while (prefix < limit && previous.charCodeAt(prefix) === next.charCodeAt(prefix)) prefix++;
-    const start = prefix ? next.lastIndexOf("\n", prefix - 1) + 1 : 0;
-
-    const delta = previous.length - next.length;
-    let suffix = next.length;
-    const floor = prefix + Math.max(0, -delta);
-    while (suffix - block >= floor && previous.slice(suffix + delta - block, suffix + delta) === next.slice(suffix - block, suffix)) suffix -= block;
-    while (suffix > floor && previous.charCodeAt(suffix + delta - 1) === next.charCodeAt(suffix - 1)) suffix--;
-    const after = next.indexOf("\n", suffix) + 1;
-    const oldEnd = after ? after + delta : previous.length;
-    const newEnd = after || next.length;
-    if (oldEnd - start + newEnd - start >= next.length) return countWords(next);
-    return words - countWords(previous.slice(start, oldEnd)) + countWords(next.slice(start, newEnd));
-  }
   let renderedDraftId = current.id;
   function renderPage(): void {
     deletedCopyFeedback = "";
@@ -463,23 +352,8 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     if (newButton.hidden !== hideNew) newButton.hidden = hideNew;
     if (undoButton.hidden !== !undoId) undoButton.hidden = !undoId;
     if (current.body !== countedBody) {
-      // A newline is a word boundary in both counters. While writing the last
-      // paragraph, only that paragraph needs segmenting, including for CJK.
-      const tail = current.body.lastIndexOf("\n") + 1;
-      const lines = current.body.slice(0, tail);
-      if (countedLines !== lines) {
-        // Return and newline-prefixed pastes complete the previously counted
-        // paragraph. The LF separates it from every word in the appended text.
-        if (countedBody !== null && lines[countedBody.length] === "\n" && lines.startsWith(countedBody)) {
-          wordsInLines = countedWords + countWords(lines.slice(countedBody.length + 1));
-        } else {
-          wordsInLines = recountEditedLines(countedLines, lines, wordsInLines);
-        }
-        countedLines = lines;
-      }
       countedBody = current.body;
-      const words = wordsInLines + countWords(current.body.slice(tail));
-      countedWords = words;
+      const words = countWords(current.body);
       const label = `${words} word${words === 1 ? "" : "s"}`;
       if (wordCount.textContent !== label) wordCount.textContent = label;
       if (wordCount.hidden !== (words === 0)) wordCount.hidden = words === 0;
@@ -520,31 +394,8 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
       save();
     } catch {problem = "Keep this page open: Journal cannot restore the earlier text safely."; render();}
   });}
-  function visibleEntries(bounds: [number, number] | null, localDrafts: readonly JournalDraft[], history = entries): PickerEntry[] {
-    const collection = snapshot()?.selectedCollectionId ?? current.targetCollectionId;
-    const local = localDrafts.filter(draft => draft.targetCollectionId === collection &&
-      (draft.deletedElsewhere ? draft.body !== draft.savedBody : draft.reviewRequired || hasDraftContent(draft)));
-    const [start, end] = bounds ?? [-Infinity, Infinity];
-    const saved = bounds ? history.slice(firstOlderThan(history, end), firstOlderThan(history, start)) : history;
-    if (!local.length) return saved;
-    const localRecordIds = new Set(local.map(draft => draft.recordId));
-    const rows: PickerEntry[] = [];
-    let savedIndex = 0;
-    function appendSaved(until: number): void {
-      while (savedIndex < until) {
-        const entry = saved[savedIndex++]!;
-        if (!localRecordIds.has(entry.id)) rows.push(entry);
-      }
-    }
-    // The saved list is already ordered. Locate each draft's insertion point
-    // without reading every saved timestamp. Saved entries win timestamp ties.
-    const matching = local.filter(draft => draft.createdMs >= start && draft.createdMs < end);
-    for (const draft of matching.sort((a, b) => b.createdMs - a.createdMs)) {
-      appendSaved(firstOlderThan(saved, draft.createdMs));
-      rows.push({id: draft.id, created: draft.created, createdMs: draft.createdMs, path: draft.path ?? "", draft});
-    }
-    appendSaved(saved.length);
-    return rows;
+  function pickerEntries(bounds: [number, number] | null, local: readonly JournalDraft[], history = entries) {
+    return visibleEntries(bounds, local, history, snapshot()?.selectedCollectionId ?? current.targetCollectionId);
   }
   let displayedRows: PickerEntry[] = [];
   let displayedMemoryOnly: boolean | null = null;
@@ -553,7 +404,7 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     try {
       const [year, month, day] = entryDate.value.split("-").map(Number);
       const bounds = year && month && day ? dayBounds(year, month - 1, day) : null;
-      rows = visibleEntries(bounds, localDrafts ?? drafts.list());
+      rows = pickerEntries(bounds, localDrafts ?? drafts.list());
     }
     catch {entriesProblem = "Earlier notes could not be read on this device.";}
     const message = entriesProblem ?? (entriesLoading ? "Loading entries…" : rows.length ? "" : "No entries on this date. Start a page below.");
@@ -581,28 +432,8 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     const buttons = visible.map((entry, index) => {
       const draft = entry.draft;
       const button = reuse ? entryList.children[index] as HTMLButtonElement : document.createElement("button");
-      if (!reuse) button.type = "button";
-      button.dataset.entryId = entry.id;
+      renderEntryButton(button, entry, reuse);
       if (entry.id === focusedId) refocus = button;
-      entryLabel ??= new Intl.DateTimeFormat(undefined, {weekday: "short", month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit"});
-      // History refreshes retain unchanged entries. Keep their display text for
-      // revisits without keeping rows alive after history changes.
-      let text = draft ? undefined : savedEntryText.get(entry);
-      if (!text) {
-        const label = entryLabel.format(entry.createdMs);
-        const excerpt = draft?.body.trim().slice(0, 100).split("\n")[0] || entry.path.split("/").pop() || "Journal entry";
-        text = {label, summary: draft?.deletedElsewhere ? `Deleted elsewhere · ${excerpt}` : excerpt};
-        if (!draft) savedEntryText.set(entry, text);
-      }
-      const {label, summary} = text;
-      if (reuse) {
-        button.firstChild!.nodeValue = label;
-        button.lastElementChild!.firstChild!.nodeValue = summary;
-      } else {
-        const small = document.createElement("small");
-        small.textContent = summary;
-        button.append(label, small);
-      }
       button.disabled = memoryOnly;
       button.onclick = () => {
         if (draft) {restoreDraft(draft.id, closeEntries); return;}
@@ -666,13 +497,13 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
           if (!stillCurrent()) return;
           // A failed listing cannot establish an empty date. An existing
           // local draft can still be resumed by its original identity.
-          const cached = visibleEntries(destination, drafts.list(), [])[0]?.draft;
+          const cached = pickerEntries(destination, drafts.list(), [])[0]?.draft;
           if (!cached) throw error;
           await restoreDraft(cached.id, undefined, stillCurrent);
           return;
         }
       }
-      const row = visibleEntries(destination, drafts.list())[0];
+      const row = pickerEntries(destination, drafts.list())[0];
       let transition: Promise<void>;
       if (row) {
         const earlier = row.draft ?? await owned?.resume(row);
@@ -1096,7 +927,6 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
   if (mdbase) changed(); else render();
   return {currentDraft: () => input ? {...current, revision: drafts.revision(current.body)} : current, newPage, undoNewPage, dispose() {
     if (disposed) return;
-    if (caretFrame !== undefined) document.defaultView?.cancelAnimationFrame(caretFrame);
     disposed = true; caller.abort(); setupConflictController?.abort(); setupConflictController = null; clearUndo(); unlistenApp(); unlistenData?.(); unlistenStatus?.(); unlistenEntries?.(); opens?.dispose(); data?.release();
     panel?.unmount(); switcher?.unmount();
     // No SDK replacement, physical close or borrowed-client shutdown on disposal.
