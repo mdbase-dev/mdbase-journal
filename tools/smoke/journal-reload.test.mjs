@@ -166,3 +166,34 @@ test("typing through the first record open saves every character without flashin
   assert.equal(await note.inputValue(), "W23");
   await noRecovery();
 });
+
+for (const existing of [false, true]) test(`immediate reload after 58 keystrokes on a ${existing ? "saved entry" : "new date"}`, {timeout: 30_000}, async t => {
+  const {page, note, saved, noRecovery} = await journal(t);
+  const prefix = existing ? "Already saved. " : "";
+  let id;
+  if (existing) {
+    await note.fill(prefix);
+    id = await saved(prefix);
+  } else {
+    await page.locator("#previous-day").click();
+    await page.waitForFunction(() => !document.getElementById("previous-day").disabled);
+  }
+  await note.focus();
+  await page.keyboard.press("Control+End");
+  const burst = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuv";
+  assert.equal(burst.length, 58);
+  // Trigger the reload inside the final real input event, with no driver
+  // round trip in which the lock queue could drain before navigation.
+  await page.evaluate(expected => {
+    const page = document.getElementById("page");
+    page.addEventListener("input", () => {
+      if (page.value === expected) location.reload();
+    });
+  }, prefix + burst);
+  await Promise.all([page.waitForEvent("framenavigated"), page.keyboard.type(burst, {delay: 0})]);
+  await page.waitForFunction(() => window.journalMounted);
+  assert.equal(await note.inputValue(), prefix + burst);
+  const confirmed = await saved(prefix + burst);
+  if (existing) assert.equal(confirmed, id);
+  await noRecovery();
+});

@@ -17,5 +17,5 @@ if (!completeAppGrantCallback(new URL(location.href), {document, load: () => imp
     operation => navigator.locks ? navigator.locks.request("journal.native.drafts", operation) : Promise.reject(new DraftPersistenceError()));
   // Initialization changes metadata and prunes copies under the same lock.
   const view = await drafts.mutate(() => mountJournal(document, drafts, entry)).catch(() => mountJournal(document, drafts, entry));
-  addEventListener("pagehide", () => view.dispose(), {once: true});
+  addEventListener("pagehide", event => {if (!event.persisted) view.dispose();});
 }

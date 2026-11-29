@@ -217,10 +217,12 @@ test("queued typing keeps its displayed base when another tab edits between keys
   const view = await mounting;
   try {
     h.write("first");
+    queued.shift()!();
+    h.write("first and");
     h.write("first and second");
+    assert.equal(queued.length, 1);
     const preview = view.currentDraft();
     assert.equal(preview.revision, draftRevision(preview.body));
-    queued.shift()!();
     assert.equal(peer.get(preview.id)?.body, "first");
     peer.patch(preview.id, {body: "another tab"});
     queued.shift()!();
@@ -228,6 +230,44 @@ test("queued typing keeps its displayed base when another tab edits between keys
     assert.equal(peer.get(preview.id)?.body, "another tab");
     assert.equal(h.page.value, "first and second");
   } finally {view.dispose(); h.window.close();}
+});
+for (const lifecycle of ["pagehide", "visibilitychange"]) test(`${lifecycle} preserves queued input across restart without replacing a peer edit`, async () => {
+  const storage = memoryStorage(), peer = new JournalDrafts(storage);
+  const seed = peer.put({...peer.blank(null), body: "Shared base"});
+  const old = dom(), fresh = dom();
+  const gate = deferred<void>();
+  let held = false;
+  const drafts = new JournalDrafts(storage, undefined, async operation => {
+    if (held) await gate.promise;
+    return operation();
+  });
+  const view = await drafts.mutate(() => mountJournal(old.window.document, drafts, null));
+  held = true;
+  old.write("My complete edit");
+  const setItem = storage.setItem;
+  storage.setItem = () => {throw new Error("quota");};
+  const leaving = new old.window.Event("beforeunload", {cancelable: true});
+  old.window.dispatchEvent(leaving);
+  assert.equal(leaving.defaultPrevented, true);
+  storage.setItem = setItem;
+  if (lifecycle === "visibilitychange") {
+    Object.defineProperty(old.window.document, "visibilityState", {value: "hidden"});
+    old.window.document.dispatchEvent(new old.window.Event(lifecycle));
+  } else old.window.dispatchEvent(new old.window.Event(lifecycle));
+  assert.equal(peer.get(seed.id)?.body, "Shared base");
+  peer.patch(seed.id, {body: "Peer edit"});
+  view.dispose();
+  gate.resolve();
+  old.window.close();
+  const restored = mountJournal(fresh.window.document, peer, null);
+  try {
+    assert.equal(fresh.page.value, "My complete edit");
+    assert.equal(fresh.window.document.getElementById("draft-conflict")!.hidden, false);
+    assert.equal(peer.get(seed.id)?.body, "Peer edit");
+    fresh.click("use-saved-version");
+    await until(() => fresh.page.value === "Peer edit");
+    assert.equal(peer.recoverInputs(null), undefined);
+  } finally {restored.dispose(); fresh.window.close();}
 });
 test("initial quota failure keeps writing usable and recovers the same draft after storage returns", () => {
   const h = dom(), storage = memoryStorage(), original = storage.setItem;
