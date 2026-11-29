@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import {test} from "node:test";
-import {JournalDrafts, DraftPersistenceError, notePath} from "../src/drafts.js";
+import {mock, test} from "node:test";
+import {JournalDrafts, DraftConflictError, DraftPersistenceError, draftRevision, notePath} from "../src/drafts.js";
 import {memoryStorage} from "./support.js";
 test("blank pages have independent durable identities and fixed local time", () => {
   const storage = memoryStorage(), drafts = new JournalDrafts(storage), date = new Date(2025, 3, 8, 9, 10, 11);
@@ -56,4 +56,53 @@ test("repeated reads isolate capture metadata and observe new, corrupt and remov
   assert.equal(drafts.get(draft.id), null);
   storage.removeItem(key);
   assert.equal(drafts.get(draft.id), null);
+});
+
+test("inventory reuses byte-identical slots and reads peer changes before the next write", () => {
+  const storage = memoryStorage(), drafts = new JournalDrafts(storage), peer = new JournalDrafts(storage);
+  const prefix = "Cafe\u0301 👩🏽‍💻 日本語\r\n".repeat(1000);
+  const body = prefix + "x".repeat(55000 - Buffer.byteLength(prefix));
+  const a = peer.put({...peer.blank("journal", new Date("2026-04-05T02:30:00+11:00")), body});
+  const b = peer.put({...peer.blank("journal", new Date("2026-04-05T02:30:00+10:00")), body: "Next"});
+  const key = "journal.native.note." + a.id;
+  const revision = mock.method(drafts, "revision");
+  assert.deepEqual(drafts.list().map(draft => draft.id), [a.id, b.id]);
+  const hashes = revision.mock.callCount();
+  const original = drafts.list()[0]!;
+  assert.equal(revision.mock.callCount(), hashes);
+  original.body = "caller edit";
+  peer.patch(a.id, {reviewRequired: true, deletedElsewhere: true});
+  assert.deepEqual(drafts.list()[0], peer.get(a.id));
+  assert(revision.mock.callCount() > hashes, "changed metadata invalidates the complete slot");
+  const changed = body.slice(0, -1) + "y";
+  // Older/foreign bytes may carry a missing or stale derived revision.
+  storage.setItem(key, JSON.stringify({...peer.get(a.id), body: changed, revision: a.revision}));
+  const current = drafts.list()[0]!;
+  assert.equal(current.revision, draftRevision(changed));
+  assert.equal(current.body, changed);
+  assert.throws(() => drafts.updateBody(a, "stale", a.path, true), DraftConflictError);
+  assert.equal(drafts.get(a.id)?.body, changed);
+  storage.setItem(key, JSON.stringify({...current, id: b.id}));
+  assert.deepEqual(drafts.list().map(draft => draft.id), [b.id]);
+  storage.clear();
+  assert.deepEqual(drafts.list(), []);
+});
+
+test("listed captures are independent snapshots, including fields from newer writers", () => {
+  const storage = memoryStorage(), drafts = new JournalDrafts(storage);
+  const first = drafts.create("journal");
+  drafts.create("journal");
+  const key = "journal.native.note." + first.id;
+  const capture = {mutationId: crypto.randomUUID(), recordId: crypto.randomUUID(), body: "Original", path: "a.md",
+    created: first.created, typeName: "entry", createdField: "date", account: "a", installation: "i"};
+  const future = {labels: ["original"]};
+  storage.setItem(key, JSON.stringify({...first, createAttempt: capture, path: capture.path, future}));
+  for (let i = 0; i < 2; i++) {
+    const value = drafts.list().find(draft => draft.id === first.id)!;
+    Object.assign(value.createAttempt!, {path: "changed"});
+    (value as typeof value & {future: typeof future}).future.labels.pop();
+  }
+  const next = drafts.list().find(draft => draft.id === first.id)!;
+  assert.deepEqual(next.createAttempt, capture);
+  assert.deepEqual((next as typeof next & {future: typeof future}).future, future);
 });
