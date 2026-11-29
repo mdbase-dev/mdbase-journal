@@ -234,7 +234,16 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     // the Unicode word boundaries are unambiguous. Joined punctuation,
     // non-ASCII scripts and other text still use the locale segmenter.
     if (!/[^a-zA-Z0-9.,!? \t\n\r]|[a-zA-Z0-9][.,][a-zA-Z0-9]/.test(text)) {
-      return text.match(/[a-zA-Z0-9]+/g)?.length ?? 0;
+      let words = 0;
+      let inWord = false;
+      for (let index = 0; index < text.length; index++) {
+        const code = text.charCodeAt(index);
+        // In the checked alphabet, only '?' separates words above '0'.
+        const wordCharacter = code >= 48 && code !== 63;
+        if (wordCharacter && !inWord) words++;
+        inWord = wordCharacter;
+      }
+      return words;
     }
     segmenter ??= new Intl.Segmenter(undefined, {granularity: "word"});
     let words = 0;
