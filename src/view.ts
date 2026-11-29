@@ -135,6 +135,7 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
   const entryPagination = element("entry-pagination"), entryRange = element("entry-range");
   const newerEntries = element<HTMLButtonElement>("newer-entries"), olderEntries = element<HTMLButtonElement>("older-entries");
   let entryLabel: Intl.DateTimeFormat | undefined;
+  const savedEntryText = new WeakMap<JournalEntry, {label: string; summary: string}>();
   let pageLabel: Intl.DateTimeFormat | undefined;
   let entries: JournalEntry[] = [];
   let entryPage = 0;
@@ -575,9 +576,16 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
       button.dataset.entryId = entry.id;
       if (entry.id === focusedId) refocus = button;
       entryLabel ??= new Intl.DateTimeFormat(undefined, {weekday: "short", month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit"});
-      const label = entryLabel.format(entry.createdMs);
-      const excerpt = draft?.body.trim().slice(0, 100).split("\n")[0] || entry.path.split("/").pop() || "Journal entry";
-      const summary = draft?.deletedElsewhere ? `Deleted elsewhere · ${excerpt}` : excerpt;
+      // History refreshes retain unchanged entries. Keep their display text for
+      // revisits without keeping rows alive after history changes.
+      let text = draft ? undefined : savedEntryText.get(entry);
+      if (!text) {
+        const label = entryLabel.format(entry.createdMs);
+        const excerpt = draft?.body.trim().slice(0, 100).split("\n")[0] || entry.path.split("/").pop() || "Journal entry";
+        text = {label, summary: draft?.deletedElsewhere ? `Deleted elsewhere · ${excerpt}` : excerpt};
+        if (!draft) savedEntryText.set(entry, text);
+      }
+      const {label, summary} = text;
       if (reuse) {
         button.firstChild!.nodeValue = label;
         button.lastElementChild!.firstChild!.nodeValue = summary;
