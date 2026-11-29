@@ -240,6 +240,29 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     for (const part of segmenter.segment(text)) if (part.isWordLike) words++;
     return words;
   }
+  function recountEditedLines(previous: string, next: string, words: number): number {
+    // On large notes, reuse the complete lines on either side of an edit.
+    // Counting both versions of the changed span is only worthwhile when
+    // that span is small compared with a full recount.
+    const limit = Math.min(previous.length, next.length);
+    if (limit < 4096) return countWords(next);
+    const block = 1024;
+    let prefix = 0;
+    while (prefix + block <= limit && previous.slice(prefix, prefix + block) === next.slice(prefix, prefix + block)) prefix += block;
+    while (prefix < limit && previous.charCodeAt(prefix) === next.charCodeAt(prefix)) prefix++;
+    const start = prefix ? next.lastIndexOf("\n", prefix - 1) + 1 : 0;
+
+    const delta = previous.length - next.length;
+    let suffix = next.length;
+    const floor = prefix + Math.max(0, -delta);
+    while (suffix - block >= floor && previous.slice(suffix + delta - block, suffix + delta) === next.slice(suffix - block, suffix)) suffix -= block;
+    while (suffix > floor && previous.charCodeAt(suffix + delta - 1) === next.charCodeAt(suffix - 1)) suffix--;
+    const after = next.indexOf("\n", suffix) + 1;
+    const oldEnd = after ? after + delta : previous.length;
+    const newEnd = after || next.length;
+    if (oldEnd - start + newEnd - start >= next.length) return countWords(next);
+    return words - countWords(previous.slice(start, oldEnd)) + countWords(next.slice(start, newEnd));
+  }
   let renderedDraftId = current.id;
   function renderPage(): void {
     deletedCopyFeedback = "";
@@ -440,7 +463,7 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
         if (countedBody !== null && lines[countedBody.length] === "\n" && lines.startsWith(countedBody)) {
           wordsInLines = countedWords + countWords(lines.slice(countedBody.length + 1));
         } else {
-          wordsInLines = countWords(lines);
+          wordsInLines = recountEditedLines(countedLines, lines, wordsInLines);
         }
         countedLines = lines;
       }
