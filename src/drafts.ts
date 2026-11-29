@@ -31,6 +31,8 @@ export interface JournalDraft {
   savedRecordRevision?: string | undefined;
   /** Last revision witnessed in this draft's on-device write. */
   pendingRecordRevision?: string | undefined;
+  /** Installation that reattached to the confirmed record after reapproval. */
+  recordInstallation?: string;
   createAttempt: CreateAttempt | null;
   finished: boolean;
   touchedMs: number;
@@ -68,6 +70,7 @@ function validDraft(value: unknown): value is JournalDraft {
   if (attempt !== null && (!object(attempt) || ["body", "typeName", "createdField", "path", "created", "account", "installation"].some(key => typeof attempt[key] !== "string") ||
       !uuid(attempt.mutationId) || !uuid(attempt.recordId) || attempt.created !== value.created || attempt.path !== value.path || !value.targetCollectionId)) return false;
   if (value.recordId !== null && (!uuid(value.recordId) || (object(attempt) && value.recordId !== attempt.recordId))) return false;
+  if (value.recordInstallation !== undefined && (typeof value.recordInstallation !== "string" || !attempt || value.savedBody === null)) return false;
   return value.savedBody === null || value.recordId !== null;
 }
 export class DraftConflictError extends Error {

@@ -48,3 +48,30 @@ void test("a write kept on this device while offline does not offer Retry", {tim
     await until(() => status.textContent === "Saved"); assert.equal(retry.hidden, true);
   } finally {view.dispose(); h.window.close(); f.close();}
 });
+
+test("a revoked installation can reopen a confirmed entry and save another edit after approval", async () => {
+  const f = await applicationFixture(), h = dom(), drafts = new JournalDrafts(memoryStorage());
+  const view = mountJournal(h.window.document, drafts, f.mdbase);
+  const status = () => h.window.document.getElementById("status")!.textContent!;
+  const create = mock.method(f.records, "create");
+  try {
+    h.write("Baseline");
+    await until(() => status() === "Saved");
+    const id = view.currentDraft().recordId!;
+    const {controls} = f.fixture;
+    controls.setConnections([]);
+    controls.publishSnapshot({...f.ready, status: "blocked", collections: [], removedScopeIds: [f.connection.id],
+      problem: "installation_removed", problemDetail: {name: "AppInstallationSignInError", code: "invalid_connector",
+        server: {status: 401, code: "invalid_connector", reason: null, retryAfterMs: null, updateUrl: null}}});
+    assert.match(status(), /Access was removed/);
+    controls.setConnections([{...f.connection, scope: {...f.connection.scope, installation: crypto.randomUUID()}}]);
+    controls.publishSnapshot(f.ready);
+    await until(() => status() === "Saved" || status().includes("unresolved"));
+    assert.equal(status(), "Saved");
+    assert.equal(view.currentDraft().body, "Baseline");
+    h.write("Baseline plus another edit");
+    await until(() => drafts.get(view.currentDraft().id)?.savedBody === "Baseline plus another edit" && status() === "Saved");
+    assert.equal((await f.records.get(id, {include: {body: true}})).body, "Baseline plus another edit");
+    assert.equal(create.mock.callCount(), 1);
+  } finally {view.dispose(); create.mock.restore(); h.window.close(); await f.fixture.close();}
+});

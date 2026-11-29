@@ -197,3 +197,26 @@ for (const existing of [false, true]) test(`immediate reload after 58 keystrokes
   if (existing) assert.equal(confirmed, id);
   await noRecovery();
 });
+
+test("reapproving the same collection reopens and edits the confirmed record", {timeout: 30_000}, async t => {
+  const {backend, page, note, draft, saved, reload, noRecovery} = await journal(t);
+  const baseline = "Before revocation", edited = baseline + "\nAfter reapproval";
+  await note.fill(baseline);
+  const id = await saved(baseline);
+  await reload();
+  assert.equal(await saved(baseline), id);
+  await backend.evaluate(() => window.journalBackend.revokeInstallation());
+  await reload();
+  await page.locator("#menu-button").click();
+  await page.getByRole("button", {name: "Request access again", exact: true}).click();
+  await backend.evaluate(collectionId => window.journalBackend.approve(collectionId), (await draft()).targetCollectionId);
+  await page.locator("#close-menu").click();
+  assert.equal(await saved(baseline), id);
+  assert.equal(await note.inputValue(), baseline);
+  await note.fill(edited);
+  assert.equal(await saved(edited), id);
+  await reload();
+  assert.equal(await saved(edited), id);
+  assert.equal(await note.inputValue(), edited);
+  await noRecovery();
+});

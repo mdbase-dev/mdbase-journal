@@ -93,15 +93,25 @@ export class JournalData {
   }
   subscribe(listener: () => void): () => void {this.listeners.add(listener); return () => this.listeners.delete(listener);}
   private notify(): void {for (const listener of this.listeners) listener();}
-  private ensure(draft?: JournalDraft, reviewing = false): void {
+  private installationChanged(draft: JournalDraft): boolean {
+    return !!draft.createAttempt && (draft.recordInstallation ?? draft.createAttempt.installation) !== this.connection.scope.installation;
+  }
+  private ensure(draft?: JournalDraft, openingRecord = false): void {
     this.caller.signal.throwIfAborted();
     if (draft?.deletedElsewhere) throw new Error(DELETED_ENTRY_NOTICE);
-    if (draft?.reviewRequired && !reviewing) throw new Error("This note changed elsewhere. Copy your text or use the saved version before continuing.");
+    if (draft?.reviewRequired && !openingRecord) throw new Error("This note changed elsewhere. Copy your text or use the saved version before continuing.");
     if (draft?.legacyKey) throw new Error("This earlier note needs its original save reviewed. Your text is still on this device.");
     if (this.disposed || !this.connection.isCurrent()) throw new Error("This collection has changed. Your text is still on this device.");
     if (draft?.targetCollectionId && draft.targetCollectionId !== this.connection.id) throw new Error("This note belongs to another collection.");
     const attempt = draft?.createAttempt;
-    if (attempt && (attempt.account !== this.connection.scope.account || attempt.installation !== this.connection.scope.installation)) throw new Error("This note belongs to its original signed-in device.");
+    if (draft && attempt) {
+      // Reapproval can change the installation for a confirmed record. An
+      // outstanding write still belongs to its original installation's ledger.
+      const canReattach = openingRecord && draft.recordId === attempt.recordId && draft.savedBody !== null && !draft.pendingRecordRevision;
+      if (attempt.account !== this.connection.scope.account || this.installationChanged(draft) && !canReattach) {
+        throw new Error("This note belongs to its original signed-in device.");
+      }
+    }
   }
   async types(): Promise<JournalEntryType[]> {
     this.ensure();
@@ -300,6 +310,14 @@ export class JournalData {
         const snapshot = lease.session.getSnapshot();
         if (snapshot.state === "deleted") return;
         const stored = this.drafts.get(id);
+        if (stored && this.installationChanged(stored) && snapshot.state !== "conflict") {
+          this.ensure(stored, true);
+          if (snapshot.state !== "saved" || snapshot.dirty || snapshot.recovery || snapshot.record.state.state !== "confirmed") {
+            throw new Error("Keep this page open while its original save is unresolved.");
+          }
+          currentRecord(snapshot.record, stored.recordId!);
+          this.drafts.patch(id, {recordInstallation: this.connection.scope.installation});
+        }
         // Older versions could flag a completed save for review. Only a clean,
         // confirmed read of the original record with exactly the stored text
         // can clear that flag automatically.
