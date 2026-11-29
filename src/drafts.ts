@@ -266,18 +266,24 @@ export class JournalDrafts {
       if (name !== key && name?.startsWith("journal.")) entries.set(name, this.storage.getItem(name) ?? "");
     }
     entries.set(key, bytes);
-    const size = () => [...entries].reduce((total, [name, value]) => total + 2 * (name.length + value.length), 0);
-    const count = () => [...entries.keys()].filter(name => name.startsWith(prefix)).length;
-    if (size() <= this.limits.maxBytes && count() <= this.limits.maxDrafts) return;
+    let size = 0, count = 0;
+    entries.forEach((value, name) => {
+      size += 2 * (name.length + value.length);
+      if (name.startsWith(prefix)) count++;
+    });
+    if (size <= this.limits.maxBytes && count <= this.limits.maxDrafts) return;
     if (!prune) throw new DraftPersistenceError();
     for (const draft of this.list().sort((a, b) => a.touchedMs - b.touchedMs)) {
       if (draft.id === key.slice(prefix.length) || !this.canPrune(draft, Date.now())) continue;
       const name = prefix + draft.id;
-      if (this.storage.getItem(name) !== entries.get(name)) continue;
+      const value = entries.get(name);
+      if (this.storage.getItem(name) !== value) continue;
       this.storage.removeItem(name);
       if (this.storage.getItem(name) !== null) throw new DraftPersistenceError();
       entries.delete(name);
-      if (size() <= this.limits.maxBytes && count() <= this.limits.maxDrafts) return;
+      size -= 2 * (name.length + value.length);
+      count--;
+      if (size <= this.limits.maxBytes && count <= this.limits.maxDrafts) return;
     }
     throw new DraftPersistenceError();
   }
