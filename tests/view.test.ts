@@ -137,6 +137,30 @@ test("editing earlier lines or joining paragraphs keeps the locale word count ex
     }
   } finally {view.dispose(); h.window.close();}
 });
+for (const fallback of [false, true]) test(`paragraph word counts survive pastes, joins and replacements (fallback=${fallback})`, () => {
+  const segmenter = new Intl.Segmenter(undefined, {granularity: "word"});
+  const descriptor = Object.getOwnPropertyDescriptor(Intl, "Segmenter")!;
+  if (fallback) Object.defineProperty(Intl, "Segmenter", {...descriptor, value: undefined});
+  const h = dom(), view = mountJournal(h.window.document, new JournalDrafts(memoryStorage()), null);
+  const count = h.window.document.getElementById("word-count")!;
+  const phrase = "Cafe\u0301 👩🏽‍🌾 昨日 ภาษาไทย foo.bar 1.2 ";
+  const prefix = phrase.repeat(Math.floor(55_000 / Buffer.byteLength(phrase)));
+  const body = prefix.padEnd(prefix.length + 55_000 - Buffer.byteLength(prefix), "a");
+  try {
+    for (const input of [body, body + "\n", body + "\n\n",
+      body + "\n\njoined", body + "\n\njoined\nfirst\n昨日", body + "\n\njoinedfirst\n昨日",
+      "one two", "one_two\n", "one_two\n\u0301after", "one_two\n\u0301after\r\n👨‍👩‍👧", "", "\n", ""]) {
+      h.write(input);
+      const text = h.page.value; // The textarea normalizes CRLF on input.
+      let words = 0;
+      if (fallback) words = text.match(/\S+/g)?.length ?? 0;
+      else for (const part of segmenter.segment(text)) if (part.isWordLike) words++;
+      assert.equal(count.textContent, `${words} word${words === 1 ? "" : "s"}`);
+      assert.equal(count.hidden, words === 0);
+      assert.equal(view.currentDraft().body, text);
+    }
+  } finally {view.dispose(); h.window.close(); if (fallback) Object.defineProperty(Intl, "Segmenter", descriptor);}
+});
 test("settings dialog has a visible accessible name and its trigger identifies it", () => {
   const h = dom(), menu = h.window.document.getElementById("menu")!;
   const title = h.window.document.getElementById(menu.getAttribute("aria-labelledby")!);

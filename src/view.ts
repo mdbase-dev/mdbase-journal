@@ -225,7 +225,7 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     });
   }
   let countedBody: string | null = null;
-  let countedLines = "", wordsInLines = 0;
+  let countedLines = "", wordsInLines = 0, countedWords = 0;
   function countWords(text: string): number {
     if (!text) return 0;
     if (typeof Intl.Segmenter !== "function") return text.match(/\S+/g)?.length ?? 0;
@@ -430,16 +430,23 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     if (newButton.hidden !== hideNew) newButton.hidden = hideNew;
     if (undoButton.hidden !== !undoId) undoButton.hidden = !undoId;
     if (current.body !== countedBody) {
-      countedBody = current.body;
       // A newline is a word boundary in both counters. While writing the last
       // paragraph, only that paragraph needs segmenting, including for CJK.
       const tail = current.body.lastIndexOf("\n") + 1;
       const lines = current.body.slice(0, tail);
       if (countedLines !== lines) {
-        wordsInLines = countWords(lines);
+        // Return and newline-prefixed pastes complete the previously counted
+        // paragraph. The LF separates it from every word in the appended text.
+        if (countedBody !== null && lines[countedBody.length] === "\n" && lines.startsWith(countedBody)) {
+          wordsInLines = countedWords + countWords(lines.slice(countedBody.length + 1));
+        } else {
+          wordsInLines = countWords(lines);
+        }
         countedLines = lines;
       }
+      countedBody = current.body;
       const words = wordsInLines + countWords(current.body.slice(tail));
+      countedWords = words;
       const label = `${words} word${words === 1 ? "" : "s"}`;
       if (wordCount.textContent !== label) wordCount.textContent = label;
       if (wordCount.hidden !== (words === 0)) wordCount.hidden = words === 0;
