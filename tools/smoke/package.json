@@ -3,7 +3,8 @@
   "private": true,
   "version": "1.0.0",
   "scripts": {
-    "test:journal": "node --test journal-reload.test.mjs"
+    "test:journal": "node --test journal-reload.test.mjs",
+    "test:audit": "node journal-audit.mjs"
   },
   "dependencies": {
     "axe-core": "4.11.0",
