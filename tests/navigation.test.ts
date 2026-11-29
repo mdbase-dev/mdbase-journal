@@ -106,7 +106,7 @@ test("large entry history keeps pagination bounded and date filtering can reach 
     assert.equal(view.currentDraft().body, "Page 1");
   } finally {view.dispose(); window.close();}
 });
-test("date filtering uses local midnight and hides saved rows shadowed by a local draft", async () => {
+test("date filtering across 10k entries uses local midnight and hides rows shadowed by a draft", async () => {
   const f = await applicationFixture();
   const {window} = new JSDOM(html, {url: "https://journal.fixture/"});
   const {document} = window;
@@ -120,6 +120,7 @@ test("date filtering uses local midnight and hides saved rows shadowed by a loca
   const rows = [
     saved("next-day", end.getTime()), shadowed, saved("same-time", end.getTime() - 1),
     saved("midnight", start.getTime()), saved("previous-day", start.getTime() - 1),
+    ...Array.from({length: 9995}, (_, i) => saved(`history-${i}`, start.getTime() - i - 2)),
   ];
   const lookup = mock.method(JournalData.prototype, "entries", async () => rows);
   const local = drafts.create(f.connection.id, new Date(end.getTime() - 1));

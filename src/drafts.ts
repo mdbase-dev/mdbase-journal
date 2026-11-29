@@ -46,6 +46,7 @@ export function hasDraftContent(draft: JournalDraft): boolean {
 export type DraftStorage = Pick<Storage, "getItem" | "setItem" | "removeItem" | "key" | "length">;
 const prefix = "journal.native.note.";
 const checkpointPrefix = "journal.native.pending.";
+interface StoredDraft {bytes: string; draft: JournalDraft}
 interface Checkpoint {
   draft: JournalDraft;
   requireExisting: boolean;
@@ -136,22 +137,24 @@ export class JournalDrafts {
     try {const bytes = JSON.stringify(preferences); this.bound("journal.prefs.v2", bytes); this.storage.setItem("journal.prefs.v2", bytes);
       if (this.storage.getItem("journal.prefs.v2") !== bytes) throw new DraftPersistenceError();} catch {throw new DraftPersistenceError();}
   }
-  private lastRead: {bytes: string; draft: JournalDraft} | null = null;
-  get(id: string): JournalDraft | null {
+  private lastRead: StoredDraft | null = null;
+  private listed: Map<string, StoredDraft> | undefined;
+  private read(id: string, previous: StoredDraft | null | undefined): StoredDraft | null {
     try {
       const bytes = this.storage.getItem(prefix + id);
       if (!bytes) return null;
-      // Render and receipt callbacks often read the same durable bytes. Check
-      // storage on every call so peer edits and metadata changes win immediately.
-      if (this.lastRead?.bytes !== bytes) {
-        const data: unknown = JSON.parse(bytes);
-        if (!validDraft(data) || data.id !== id) return null;
-        this.lastRead = {bytes, draft: {...data, revision: this.revision(data.body)}};
-      }
-      const draft = this.lastRead.draft;
-      if (draft.id !== id) return null;
-      return {...draft, createAttempt: draft.createAttempt ? {...draft.createAttempt} : null};
+      if (previous?.bytes === bytes) return previous.draft.id === id ? previous : null;
+      const data: unknown = JSON.parse(bytes);
+      if (!validDraft(data) || data.id !== id) return null;
+      return {bytes, draft: {...data, revision: this.revision(data.body)}};
     } catch {return null;}
+  }
+  get(id: string): JournalDraft | null {
+    const stored = this.read(id, this.lastRead);
+    if (!stored) return null;
+    this.lastRead = stored;
+    const {draft} = stored;
+    return {...draft, createAttempt: draft.createAttempt ? {...draft.createAttempt} : null};
   }
   put(draft: JournalDraft): JournalDraft {
     this.requireLock();
@@ -286,14 +289,33 @@ export class JournalDrafts {
   }
   list(): JournalDraft[] {
     const result: JournalDraft[] = [];
+    let next: Map<string, StoredDraft> | undefined;
+    let listedBytes = 0;
     try {
+      const length = this.storage.length;
+      if (length <= 1) {
+        this.listed = undefined;
+        const key = length === 1 ? this.storage.key(0) : null;
+        const draft = key?.startsWith(prefix) ? this.get(key.slice(prefix.length)) : null;
+        return draft ? [draft] : [];
+      }
       for (let i = 0; i < this.storage.length; i++) {
         const key = this.storage.key(i);
         if (!key?.startsWith(prefix)) continue;
-        const draft = this.get(key.slice(prefix.length));
-        if (draft) result.push(draft);
+        const id = key.slice(prefix.length);
+        const stored = this.read(id, this.listed?.get(id));
+        if (!stored) continue;
+        result.push(structuredClone(stored.draft));
+        // Only this inventory survives until the next list. A hit still reads
+        // the slot and compares all durable bytes, including peer metadata.
+        listedBytes += 2 * (key.length + stored.bytes.length);
+        if (listedBytes <= this.limits.maxBytes && result.length <= this.limits.maxDrafts) {
+          next ??= new Map();
+          next.set(id, stored);
+        }
       }
     } catch {throw new DraftPersistenceError();}
+    this.listed = next;
     return result.sort((a, b) => a.createdMs - b.createdMs);
   }
   blank(collectionId: string | null, now = new Date()): JournalDraft {
