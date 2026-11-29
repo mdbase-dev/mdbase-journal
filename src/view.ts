@@ -92,8 +92,11 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
   let undoTimer: ReturnType<typeof setTimeout> | null = null;
   let memoryOnly = false;
   let unpersistedDraft = true;
-  let pendingInputs = 0;
-  let previewDraft: JournalDraft | null = null;
+  // Inputs waiting for the same lock turn share their displayed base. A failed
+  // write keeps that base too, so further typing cannot adopt a peer revision.
+  let input: {base: JournalDraft; requireExisting: boolean; owned: JournalData | null;
+    sourceRevision: string | null; queued: boolean} | null = null;
+  let checkpointKey: string | null = null;
   let inputEpoch = 0;
   let displayedRecordRevision: string | null = null;
   let conflicted = false;
@@ -106,11 +109,22 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
   let observedCollectionId = mdbase?.getSnapshot().selectedCollectionId ?? null;
   let current = drafts.blank(observedCollectionId);
   try {
-    const earlier = drafts.list().filter(draft => !draft.legacyKey && (hasDraftContent(draft) || draft.reviewRequired || draft.deletedElsewhere && draft.body !== draft.savedBody) &&
-      (!draft.deletedElsewhere || draft.body !== draft.savedBody) && (!observedCollectionId || draft.targetCollectionId === observedCollectionId))
-      .sort((a, b) => Number(a.finished) - Number(b.finished) || b.touchedMs - a.touchedMs)[0];
-    if (earlier) current = earlier.finished ? drafts.patch(earlier.id, {finished: false}) : earlier;
-    unpersistedDraft = !earlier;
+    const recovered = drafts.recoverInputs(observedCollectionId);
+    if (recovered) {
+      current = recovered.draft;
+      unpersistedDraft = !recovered.requireExisting;
+      input = {base: current, requireExisting: recovered.requireExisting, owned: null, sourceRevision: null, queued: false};
+      checkpointKey = recovered.key;
+      memoryOnly = true;
+      conflicted = recovered.error instanceof DraftConflictError;
+      problem = recovered.error.message;
+    } else {
+      const earlier = drafts.list().filter(draft => !draft.legacyKey && (hasDraftContent(draft) || draft.reviewRequired || draft.deletedElsewhere && draft.body !== draft.savedBody) &&
+        (!draft.deletedElsewhere || draft.body !== draft.savedBody) && (!observedCollectionId || draft.targetCollectionId === observedCollectionId))
+        .sort((a, b) => Number(a.finished) - Number(b.finished) || b.touchedMs - a.touchedMs)[0];
+      if (earlier) current = earlier.finished ? drafts.patch(earlier.id, {finished: false}) : earlier;
+      unpersistedDraft = !earlier;
+    }
   } catch {problem = "Earlier notes could not be read on this device. Their text is still preserved.";}
   const entriesDialog = element<HTMLDialogElement>("entries"), entryDate = element<HTMLInputElement>("entry-date");
   const entryList = element("entry-list"), entryStatus = element("entries-status");
@@ -245,7 +259,7 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     renderQueued = false;
     if (disposed) return;
     opens?.retain(current.id);
-    if (!memoryOnly && !pendingInputs) {
+    if (!memoryOnly && !input) {
       const latest = drafts.get(current.id);
       if (latest) {
         const changedBody = latest.body !== current.body;
@@ -427,6 +441,7 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     }
   }
   function newPage(): void {transaction(() => {
+    if (input?.queued) return;
     if (!hasDraftContent(current) && !current.deletedElsewhere) {page.focus(); return;}
     if (memoryOnly) {problem = "Keep this page open: its text has not been preserved on this device."; render(); return;}
     const previous = current;
@@ -440,14 +455,14 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     } catch {current = previous; problem = "Keep this page open: Journal cannot preserve its text on this device."; render();}
   });}
   function undoNewPage(): void {transaction(() => {
-    if (!undoId || current.body.trim()) return;
+    if (input || !undoId || current.body.trim()) return;
     const previous = drafts.get(undoId);
     if (!previous || previous.targetCollectionId !== snapshot()?.selectedCollectionId && snapshot()?.selectedCollectionId !== undefined) {clearUndo(); render(); return;}
     try {current = drafts.patch(previous.id, {finished: false}); unpersistedDraft = false; clearUndo(); renderPage(); render(); page.focus();}
     catch {problem = "Keep this page open: Journal cannot restore the previous draft safely."; render();}
   });}
   function restoreDraft(id: string, onSelected?: () => void, canSelect?: () => boolean): Promise<void> {return transaction(() => {
-    if (disposed || memoryOnly || canSelect && !canSelect()) return;
+    if (disposed || input || memoryOnly || canSelect && !canSelect()) return;
     try {
       const earlier = drafts.get(id);
       if (!earlier) throw new DraftPersistenceError();
@@ -555,7 +570,7 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     displayedRows = []; displayedMemoryOnly = null; entryList.replaceChildren();
   });
   function startOnDate(date: Date, onSelected?: () => void, canSelect?: () => boolean): Promise<void> {return transaction(() => {
-    if (disposed || memoryOnly || !Number.isFinite(date.getTime()) || canSelect && !canSelect()) return;
+    if (disposed || input || memoryOnly || !Number.isFinite(date.getTime()) || canSelect && !canSelect()) return;
     try {
       const next = drafts.blank(snapshot()?.selectedCollectionId ?? null, date);
       if (hasDraftContent(current)) drafts.patch(current.id, {finished: true, touchedMs: Date.now()});
@@ -681,7 +696,7 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     }
     const selectedId = currentSnapshot?.selectedCollectionId ?? null;
     const selectionChanged = selectedId !== observedCollectionId;
-    observedCollectionId = selectedId;
+    if (!input) observedCollectionId = selectedId;
     if (selectionChanged) setupConflictNotice = null;
     const currentPhase = currentSnapshot?.phase ?? null;
     if (currentPhase?.kind === "needs_setup") {
@@ -761,7 +776,7 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
         loadTypes();
       }
     }
-    if (!memoryOnly && selectionChanged && selectedId !== current.targetCollectionId) {
+    if (!memoryOnly && !input && selectionChanged && selectedId !== current.targetCollectionId) {
       clearUndo();
       try {
         if (!current.targetCollectionId && selectedId && !current.legacyKey) {
@@ -774,33 +789,65 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     }
     render();
   }
+  function clearCheckpoint(): void {
+    if (checkpointKey) drafts.forgetCheckpoint(checkpointKey);
+    checkpointKey = null;
+  }
+  function inputPath(base: JournalDraft): string | null {
+    return base.path ?? (current.body.trim() ? notePath(new Date(base.createdMs), folder, base.id) : null);
+  }
+  function flushInput(): boolean {
+    if (!input) return true;
+    try {
+      const {base, requireExisting} = input;
+      checkpointKey = drafts.checkpoint({...base, body: current.body, path: inputPath(base)}, requireExisting, checkpointKey);
+      return true;
+    } catch {
+      problem = new DraftPersistenceError().message;
+      render();
+      return false;
+    }
+  }
   listen(page, "input", () => {
     clearUndo();
     deletedCopyFeedback = "";
-    const body = page.value, base = current, wasUnpersisted = unpersistedDraft, owned = data;
-    const source = {body: base.body, revision: displayedRecordRevision}, epoch = ++inputEpoch;
-    const baseIsPreview = base === previewDraft;
-    const {revision: _priorRevision, ...metadata} = base;
-    current = previewDraft = {...metadata, body};
-    pendingInputs++;
-    void drafts.mutate(() => {
-      // A burst can queue several edits before storage runs. Validate against
-      // the preceding displayed body, including when its write was refused.
-      const expected = baseIsPreview ? {...base, revision: drafts.revision(base.body)} : base;
-      const value = drafts.updateBody(expected, body, base.path ?? (body.trim() ? notePath(new Date(base.createdMs), folder, base.id) : null), !wasUnpersisted);
-      edited.add(base.id);
-      if (current.id === base.id && epoch === inputEpoch) {current = value; memoryOnly = false; unpersistedDraft = false; problem = null;}
-      if (owned === data && owned?.snapshot(base.id)) {
-        void owned.setBody(base.id, body, source).catch(error => {
-          if (current.id === base.id) {conflicted ||= error instanceof DraftConflictError; problem = error instanceof Error ? error.message : "Your original save needs review."; render();}
-        });
-      } else void save();
-    }).catch(error => {
-      if (current.id !== base.id || epoch !== inputEpoch) return;
-      memoryOnly = true;
-      conflicted = error instanceof DraftConflictError;
-      problem = error instanceof Error ? error.message : "Keep this page open: Journal cannot preserve its text on this device.";
-    }).finally(() => {pendingInputs--; if (previewDraft !== current && !pendingInputs) previewDraft = null; render();});
+    inputEpoch++;
+    const batch = input ??= {base: current, requireExisting: !unpersistedDraft, owned: data,
+      sourceRevision: displayedRecordRevision, queued: false};
+    const body = page.value;
+    current = {...batch.base, body};
+    if (!batch.queued) {
+      batch.queued = true;
+      const failed = (error: unknown) => {
+        if (input !== batch) return;
+        batch.queued = false;
+        memoryOnly = true;
+        conflicted = error instanceof DraftConflictError;
+        problem = error instanceof Error ? error.message : new DraftPersistenceError().message;
+        render();
+      };
+      void drafts.mutate(() => {
+        if (disposed || input !== batch) return;
+        const {base, owned} = batch, latestBody = current.body;
+        try {
+          const value = drafts.updateBody(base, latestBody, inputPath(base), batch.requireExisting);
+          clearCheckpoint();
+          input = null;
+          current = value;
+          memoryOnly = false;
+          unpersistedDraft = false;
+          problem = null;
+        } catch (error) {failed(error); return;}
+        if (snapshot()?.selectedCollectionId !== observedCollectionId && mdbase) changed();
+        edited.add(base.id);
+        if (owned === data && owned?.snapshot(base.id)) {
+          void owned.setBody(base.id, latestBody, {body: base.body, revision: batch.sourceRevision}).catch(error => {
+            if (current.id === base.id) {conflicted ||= error instanceof DraftConflictError; problem = error instanceof Error ? error.message : "Your original save needs review."; render();}
+          });
+        } else save();
+        scheduleRender();
+      }).catch(failed);
+    }
     fit();
     document.body.classList.toggle("quiet", !!body.trim());
     renderWriting();
@@ -935,9 +982,11 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     const choose = (current.reviewRequired || data?.snapshot(id)?.state === "conflict") && data ? data.useSavedVersion(id) : drafts.mutate(() => drafts.get(id));
     void choose.then(value => {
       if (disposed || current.id !== id || inputEpoch !== chosenEpoch || !value) return;
+      clearCheckpoint();
+      input = null;
       current = value; memoryOnly = false; conflicted = false; problem = null;
       renderPage(); save();
-    }, error => {problem = error instanceof Error ? error.message : "The saved version could not be opened. Keep your text here."; render();});
+    }).catch(error => {problem = error instanceof Error ? error.message : "The saved version could not be opened. Keep your text here."; render();});
   });
   if (document.defaultView) {
     listen(document.defaultView, "storage", event => {
@@ -949,7 +998,7 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
       // previous pages. Other tabs may display text without becoming writers.
       const draft = key === null ? null : drafts.get(key.slice("journal.native.note.".length));
       const record = draft ? owned?.snapshot(draft.id) : null;
-      if (owned === data && owned && draft && (draft.id !== current.id || !memoryOnly && !pendingInputs) && opens?.owns(draft.id) && record && record.body !== draft.body) {
+      if (owned === data && owned && draft && (draft.id !== current.id || !memoryOnly && !input) && opens?.owns(draft.id) && record && record.body !== draft.body) {
         let baseline = draft.id === before.id ? source : null;
         if (!baseline) {
           // A hidden page still needs the peer edit's old text as its source,
@@ -966,13 +1015,15 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
       }
       save();
     });
+    listen(document, "visibilitychange", () => {if (document.visibilityState === "hidden") flushInput();});
+    listen(document.defaultView, "pagehide", flushInput);
     listen(document.defaultView, "beforeunload", event => {
-      if (memoryOnly || pendingInputs || current.reviewRequired) {event.preventDefault(); (event as BeforeUnloadEvent).returnValue = "";}
+      if (!flushInput() || memoryOnly || current.reviewRequired) {event.preventDefault(); (event as BeforeUnloadEvent).returnValue = "";}
     });
   }
   renderPage();
   if (mdbase) changed(); else render();
-  return {currentDraft: () => current === previewDraft ? {...current, revision: drafts.revision(current.body)} : current, newPage, undoNewPage, dispose() {
+  return {currentDraft: () => input ? {...current, revision: drafts.revision(current.body)} : current, newPage, undoNewPage, dispose() {
     if (disposed) return;
     if (caretFrame !== undefined) document.defaultView?.cancelAnimationFrame(caretFrame);
     disposed = true; caller.abort(); setupConflictController?.abort(); setupConflictController = null; clearUndo(); unlistenApp(); unlistenData?.(); unlistenStatus?.(); unlistenEntries?.(); opens?.dispose(); data?.release();

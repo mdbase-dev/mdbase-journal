@@ -43,6 +43,15 @@ export function hasDraftContent(draft: JournalDraft): boolean {
 }
 export type DraftStorage = Pick<Storage, "getItem" | "setItem" | "removeItem" | "key" | "length">;
 const prefix = "journal.native.note.";
+const checkpointPrefix = "journal.native.pending.";
+interface Checkpoint {
+  draft: JournalDraft;
+  requireExisting: boolean;
+}
+export interface RecoveredInput extends Checkpoint {
+  key: string;
+  error: DraftConflictError | DraftPersistenceError;
+}
 const object = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const textOrNull = (value: unknown): value is string | null => value === null || typeof value === "string";
 const uuid = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
@@ -170,6 +179,53 @@ export class JournalDrafts {
     if (existing && (existing.revision !== base.revision || existing.targetCollectionId !== base.targetCollectionId)) throw new DraftConflictError();
     return this.write({...existing ?? base, body, path: existing?.path ?? path, touchedMs: Date.now()}, existing);
   }
+  /** Page teardown cannot wait for a Web Lock. Persist an immutable intent in
+   * its own slot. Only a locked mutation may publish it as the shared draft. */
+  checkpoint(draft: JournalDraft, requireExisting: boolean, previousKey: string | null): string {
+    if (!validDraft(draft)) throw new DraftPersistenceError();
+    const key = checkpointPrefix + crypto.randomUUID();
+    const bytes = JSON.stringify({draft, requireExisting} satisfies Checkpoint);
+    try {
+      if (previousKey && this.storage.getItem(previousKey) === bytes) return previousKey;
+      this.bound(key, bytes, false);
+      this.storage.setItem(key, bytes);
+      if (this.storage.getItem(key) !== bytes) throw new DraftPersistenceError();
+      if (previousKey) this.forgetCheckpoint(previousKey);
+    } catch {throw new DraftPersistenceError();}
+    return key;
+  }
+  forgetCheckpoint(key: string): void {
+    if (!key.startsWith(checkpointPrefix)) throw new DraftPersistenceError();
+    this.storage.removeItem(key);
+    if (this.storage.getItem(key) !== null) throw new DraftPersistenceError();
+  }
+  /** Restart under the ordinary origin lock. An incompatible checkpoint
+   * stays in its own slot and opens for explicit copy/use-saved recovery. */
+  recoverInputs(collection: string | null): RecoveredInput | undefined {
+    const keys: string[] = [];
+    for (let i = 0; i < this.storage.length; i++) {
+      const key = this.storage.key(i);
+      if (key?.startsWith(checkpointPrefix)) keys.push(key);
+    }
+    for (const key of keys) {
+      const bytes = this.storage.getItem(key);
+      if (!bytes) continue;
+      const value: unknown = JSON.parse(bytes);
+      if (!object(value) || !validDraft(value.draft) || typeof value.requireExisting !== "boolean") throw new DraftPersistenceError();
+      const {draft, requireExisting} = value;
+      if (collection && draft.targetCollectionId !== collection) continue;
+      try {
+        this.requireLock();
+        const existing = this.get(draft.id);
+        if (!existing || existing.body !== draft.body || existing.targetCollectionId !== draft.targetCollectionId) {
+          this.updateBody(draft, draft.body, draft.path, requireExisting);
+        }
+        this.forgetCheckpoint(key);
+      } catch (error) {
+        return {key, draft, requireExisting, error: error instanceof DraftConflictError ? error : new DraftPersistenceError()};
+      }
+    }
+  }
   private canPrune(draft: JournalDraft, now: number): boolean {
     return !this.pins.has(draft.id) && draft.finished && !!draft.recordId && !draft.legacyKey && !draft.reviewRequired && !draft.pendingRecordRevision &&
       draft.body === draft.savedBody && draft.touchedMs <= now - 6 * 60 * 60 * 1000;
@@ -190,7 +246,7 @@ export class JournalDrafts {
   }
   /** Evict only old, finished, confirmed native copies, never unsaved
    * text, imported text, pinned SDK leases, or another application's storage. */
-  private bound(key: string, bytes: string): void {
+  private bound(key: string, bytes: string, prune = true): void {
     const entries = new Map<string, string>();
     for (let i = 0; i < this.storage.length; i++) {
       const name = this.storage.key(i);
@@ -200,6 +256,7 @@ export class JournalDrafts {
     const size = () => [...entries].reduce((total, [name, value]) => total + 2 * (name.length + value.length), 0);
     const count = () => [...entries.keys()].filter(name => name.startsWith(prefix)).length;
     if (size() <= this.limits.maxBytes && count() <= this.limits.maxDrafts) return;
+    if (!prune) throw new DraftPersistenceError();
     for (const draft of this.list().sort((a, b) => a.touchedMs - b.touchedMs)) {
       if (draft.id === key.slice(prefix.length) || !this.canPrune(draft, Date.now())) continue;
       const name = prefix + draft.id;

@@ -64,6 +64,6 @@ if (location.pathname === "/fixture") {
   const connection = await (window.opener as Window).journalBackend.connect();
   const drafts = new JournalDrafts(localStorage, undefined, operation => navigator.locks.request("journal.native.drafts", operation));
   const view = await drafts.mutate(() => mountJournal(document, drafts, connection.mdbase));
-  addEventListener("pagehide", () => {view.dispose(); connection.close();}, {once: true});
+  addEventListener("pagehide", event => {if (!event.persisted) {view.dispose(); connection.close();}});
   window.journalMounted = true;
 }
