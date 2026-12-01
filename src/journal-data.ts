@@ -1,4 +1,4 @@
-import {revisionOf, uuidv7, type DescribeResult, type MdbaseApplicationConnection, type RecordLease, type RecordSessionSnapshot, type RecordView, type FileRef} from "@mdbase-dev/sdk";
+import {isMdbaseError, revisionOf, uuidv7, type DescribeResult, type MdbaseApplicationConnection, type RecordLease, type RecordSessionSnapshot, type RecordView, type FileRef} from "@mdbase-dev/sdk";
 import {hasDraftContent, JournalDrafts, type JournalDraft} from "./drafts.js";
 export const JOURNAL_CONTRACT = Object.freeze({id: "journal.entry", version: "0.1.0", digest: "sha256:7e95bdf03621919fb0e722e5a29b48a68d7a4eaa3a94aea033d96ea2f7ec34cc"});
 export interface JournalEntryType {readonly name: string; readonly createdField: string}
@@ -218,12 +218,24 @@ export class JournalData {
       if (!this.leases.has(id)) {unpin(); if (this.unpins.get(id) === unpin) this.unpins.delete(id);}
     }
   }
+  private async missingCreateReceipt(mutationId: string): Promise<boolean> {
+    const client = this.connection.records, signal = this.caller.signal;
+    const result = await client.settle(mutationId, {signal});
+    if (result.mutationId !== mutationId || result.receipt) return false;
+    if (result.outcome === "rejected") return result.problem.code === "not_found";
+    if (result.outcome !== "unknown" || result.problem.code !== "outcome_unknown") return false;
+    // A stored intent with no receipt and a temporarily unreadable receipt
+    // can both settle as unknown. Only a definite missing receipt allows replay.
+    try {await client.receipt(mutationId, {signal}); return false;}
+    catch (error) {if (isMdbaseError(error, "not_found")) return true; throw error;}
+  }
   private async acquire(id: string, type?: JournalEntryType): Promise<RecordLease> {
     let draft = this.drafts.get(id);
     if (!draft || !draft.path || !hasDraftContent(draft)) throw new Error("Write something before saving this page.");
     this.ensure(draft, !!draft.recordId);
     if (!draft.targetCollectionId) draft = await this.drafts.mutate(() => this.drafts.patch(id, {targetCollectionId: this.connection.id}));
     if (!draft.recordId) {
+      const restoring = !!draft.createAttempt;
       if (!draft.createAttempt) {
         if (!type) throw new Error("Choose an entry type before creating a page.");
         const path = draft.path;
@@ -233,21 +245,28 @@ export class JournalData {
         draft = await this.drafts.mutate(() => this.drafts.patch(id, {createAttempt: {mutationId: uuidv7(), recordId: uuidv7(), body: original.body,
           typeName: type.name, createdField: type.createdField, path, created: original.created,
           account: this.connection.scope.account, installation: this.connection.scope.installation}}));
-        const attempt = draft.createAttempt!;
-        const result = await this.connection.records.settle(this.connection.records.create({id: attempt.recordId, path: attempt.path, type: attempt.typeName,
-          frontmatter: {[attempt.createdField]: attempt.created}, body: attempt.body}, {mutationId: attempt.mutationId, signal: this.caller.signal}), {signal: this.caller.signal});
+      }
+      const attempt = draft.createAttempt!;
+      const signal = this.caller.signal, include = {body: true, document: true, effective: true};
+      const client = this.connection.records;
+      let record = restoring ? await client.find(attempt.recordId, {include, signal}) : null;
+      if (!record) {
+        if (restoring && !await this.missingCreateReceipt(attempt.mutationId)) {
+          throw new Error("Keep this page open while its original save is unresolved.");
+        }
         this.ensure(draft);
-        // A refusal is definite: nothing was created, so the next save starts a new intent.
+        const result = await client.settle(client.create({id: attempt.recordId, path: attempt.path, type: attempt.typeName,
+          frontmatter: {[attempt.createdField]: attempt.created}, body: attempt.body}, {mutationId: attempt.mutationId, signal}), {signal});
+        this.ensure(draft);
         if (result.outcome === "rejected") {
-          await this.drafts.mutate(() => this.drafts.patch(id, {createAttempt: null}));
+          if (result.problem.code !== "outcome_unknown" && (!restoring || result.receipt?.state === "rejected")) {
+            await this.drafts.mutate(() => this.drafts.patch(id, {createAttempt: null}));
+          }
           throw new Error(result.problem.message);
         }
+        record = await client.get(attempt.recordId, {include, signal})
+          .catch(() => {throw new Error("Keep this page open while its original save is unresolved.");});
       }
-      // Confirmed or kept on this device: the SDK write ledger settles it. Read the
-      // ORIGINAL record by its pinned ID; creation is never resubmitted.
-      const attempt = draft.createAttempt!;
-      const record = await this.connection.records.get(attempt.recordId, {include: {body: true, document: true, effective: true}, signal: this.caller.signal})
-        .catch(() => {throw new Error("Keep this page open while its original save is unresolved.");});
       this.ensure(draft); currentRecord(record, attempt.recordId);
       if (record.body !== attempt.body) throw new Error("The original saved note has changed. Your local text has been preserved.");
       const confirmed = record.state.state === "confirmed";

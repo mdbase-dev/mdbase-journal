@@ -383,6 +383,9 @@ test("SDK selection notification during a storage failure cannot clear or repin 
   const view = mountJournal(h.window.document, drafts, f.mdbase); h.write("Original destination"); const before = view.currentDraft();
   storage.setItem = () => {throw new Error("quota");};
   assert.doesNotThrow(() => f.fixture.controls.publishSnapshot(snapshot({selectedCollectionId: "other"})));
+  f.fixture.controls.publishSnapshot(snapshot({status: "opening", selectedCollectionId: "other"}));
+  assert.equal(h.window.document.getElementById("collection-switcher")!.hidden, true);
+  assert.equal(h.page.readOnly, false);
   assert.equal(h.page.value, "Original destination"); assert.equal(view.currentDraft().id, before.id);
   assert.equal(drafts.get(before.id)?.targetCollectionId, f.connection.id);
   assert.match(h.window.document.getElementById("status")!.textContent!, /Keep this page open/);
