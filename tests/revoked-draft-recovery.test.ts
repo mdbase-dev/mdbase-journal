@@ -5,7 +5,7 @@ import {JSDOM} from "jsdom";
 import {JournalDrafts} from "../src/drafts.js";
 import {JournalData} from "../src/journal-data.js";
 import {mountJournal} from "../src/view.js";
-import {applicationFixture, memoryStorage} from "./support.js";
+import {applicationFixture, deferred, memoryStorage} from "./support.js";
 
 const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
 for (const seed of [17, 42]) {
@@ -60,5 +60,97 @@ for (const seed of [17, 42]) {
     } finally {
       wrong.release(); approved.release();
     }
+  });
+}
+
+async function until(check: () => boolean): Promise<void> {
+  for (let i = 0; i < 400; i++) {
+    if (check()) return;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.fail("Journal did not reach the expected state");
+}
+
+for (const selected of ["older", "today", "none", "empty day"] as const) {
+  test(`reapproval after a cleared selection restores ${selected}`, async t => {
+    const f = await applicationFixture();
+    t.after(() => f.fixture.close());
+    const drafts = new JournalDrafts(memoryStorage());
+    const today = new Date(), older = new Date(today);
+    older.setDate(older.getDate() - 5);
+    const originals = [];
+    for (const [name, date] of [["older", older], ["today", today]] as const) {
+      if (name === "today" && selected === "empty day") continue;
+      const entry = {id: crypto.randomUUID(), path: `journal/${name}.md`, body: `Original ${name} entry`,
+        created: date.toISOString(), createdMs: date.getTime()};
+      await f.records.settle(f.records.create({id: entry.id, path: entry.path, body: entry.body,
+        type: "collection-owned-entry", frontmatter: {created: entry.created}}));
+      originals.push(entry);
+    }
+    const expected = originals.find(entry => entry.created === (selected === "older" ? older : today).toISOString());
+    if (selected === "older" || selected === "today") {
+      const data = new JournalData(f.connection, drafts);
+      try {
+        const other = await data.resume(originals.find(entry => entry.id !== expected!.id)!);
+        drafts.patch(other.id, {finished: true});
+        await data.resume(expected!);
+      } finally {data.release();}
+    }
+    const window = new JSDOM(html, {url: "https://journal.fixture/"}).window;
+    let view = mountJournal(window.document, drafts, f.mdbase);
+    const page = window.document.querySelector<HTMLTextAreaElement>("#page")!;
+    const status = () => window.document.getElementById("status")!.textContent;
+    const gate = deferred<void>();
+    try {
+      if (selected === "older" || selected === "today") {
+        await until(() => status() === "Saved");
+        assert.equal(page.value, expected!.body);
+      }
+      f.fixture.controls.setConnections([]);
+      f.fixture.controls.publishSnapshot({...f.ready, selectedCollectionId: null, status: "blocked", collections: [],
+        problem: "installation_removed", removedScopeIds: [f.connection.id]});
+      if (selected === "today") {
+        view.dispose();
+        view = mountJournal(window.document, drafts, f.mdbase);
+      }
+      const open = JournalData.prototype.open;
+      const lease = t.mock.method(JournalData.prototype, "open", async function (this: JournalData, ...args: Parameters<typeof open>) {
+        await gate.promise;
+        return open.apply(this, args);
+      });
+      const read = f.records.get.bind(f.records);
+      const get = t.mock.method(f.records, "get", async (...args: Parameters<typeof read>) => {
+        await gate.promise;
+        return read(...args);
+      });
+      const create = t.mock.method(f.records, "create"), update = t.mock.method(f.records, "update");
+      f.fixture.controls.setConnections([{...f.connection, scope: {...f.connection.scope, installation: crypto.randomUUID()}}]);
+      f.fixture.controls.publishSnapshot({...f.ready, status: "opening"});
+      f.fixture.controls.publishSnapshot(f.ready);
+      if (expected) {
+        await until(() => selected === "none" ? get.mock.callCount() > 0 : lease.mock.callCount() > 0);
+        const displayed = page.value;
+        assert.equal(page.readOnly, true);
+        assert.match(status()!, /loading/i);
+        page.value = "Typed before the read completed";
+        page.dispatchEvent(new window.Event("input", {bubbles: true}));
+        await drafts.mutate(() => {});
+        assert.equal(page.value, displayed);
+      }
+      gate.resolve();
+      if (expected) {
+        await until(() => status() === "Saved");
+        assert.equal(view.currentDraft().recordId, expected.id);
+        assert.equal(page.value, expected.body);
+      } else {
+        await until(() => !page.readOnly);
+        assert.equal(page.placeholder, "New page");
+        assert.equal(view.currentDraft().recordId, null);
+      }
+      assert.equal(page.readOnly, false);
+      assert.equal(create.mock.callCount(), 0);
+      assert.equal(update.mock.callCount(), 0);
+      for (const original of originals) assert.equal((await read(original.id, {include: {body: true}})).body, original.body);
+    } finally {gate.resolve(); view.dispose(); window.close();}
   });
 }

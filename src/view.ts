@@ -93,6 +93,9 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
   let folder = preferences.folder;
   let observedCollectionId = mdbase?.getSnapshot().selectedCollectionId ?? null;
   let current = drafts.blank(observedCollectionId);
+  let displacedDraftId: string | null = null;
+  let reapproval: {collectionId: string | null} | null = null;
+  let reopeningId: string | null = null;
   try {
     const recovered = drafts.recoverInputs(observedCollectionId);
     if (recovered) {
@@ -228,6 +231,16 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     const unresolved = (localDrafts ?? []).filter(draft => draft.reviewRequired || hasDraftContent(draft) && draft.body !== draft.savedBody);
     let message = problem ?? data?.problem(current.id);
     const opening = opens?.state(current.id);
+    const lookupPending = !!reapproval && !hasDraftContent(current) &&
+      (phase?.kind === "ready" || phase?.kind === "opening" || phase?.kind === "authorizing");
+    if (observed || reopeningId !== current.id) reopeningId = null;
+    const reading = lookupPending || reopeningId === current.id && opening?.state === "opening";
+    const readProblem = lookupPending && phase?.kind === "ready" ? catalogProblem?.title ?? entriesProblem : null;
+    const placeholder = readProblem ? "Entry unavailable" : reading ? "Loading entry…" : hasDraftContent(current) ? "" : "New page";
+    if (page.placeholder !== placeholder) page.placeholder = placeholder;
+    if (page.readOnly !== reading) page.readOnly = reading;
+    message ??= readProblem;
+    if (!message && reading) message = "Loading entry…";
     if (!message && current.deletedElsewhere) message = DELETED_ENTRY_NOTICE;
     if (!message && current.legacyKey) message = "Earlier note: review its original save. Your text stays on this device.";
     if (!message && current.reviewRequired) message = "Your text is on this device. Resolve its original save before continuing.";
@@ -367,7 +380,7 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     try {
       const next = drafts.blank(snapshot()?.selectedCollectionId ?? null);
       drafts.patch(previous.id, {finished: true, touchedMs: Date.now()});
-      current = next; unpersistedDraft = true;
+      current = next; unpersistedDraft = true; reapproval = null; displacedDraftId = null;
       clearUndo(); undoId = previous.id;
       undoTimer = setTimeout(() => {clearUndo(); render();}, 8000);
       problem = null; renderPage(); render(); page.focus();
@@ -380,17 +393,20 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     try {current = drafts.patch(previous.id, {finished: false}); unpersistedDraft = false; clearUndo(); renderPage(); render(); page.focus();}
     catch {problem = "Keep this page open: Journal cannot restore the previous draft safely."; render();}
   });}
+  function selectDraft(id: string): void {
+    const earlier = drafts.get(id);
+    if (!earlier) throw new DraftPersistenceError();
+    if (hasDraftContent(current) && current.id !== id) drafts.patch(current.id, {finished: true, touchedMs: Date.now()});
+    current = drafts.patch(id, {finished: false, touchedMs: Date.now()}); unpersistedDraft = false;
+    clearUndo(); problem = null; reapproval = null; displacedDraftId = null;
+    renderPage();
+  }
   function restoreDraft(id: string, onSelected?: () => void, canSelect?: () => boolean): Promise<void> {return transaction(() => {
     if (disposed || input || memoryOnly || canSelect && !canSelect()) return;
     try {
-      const earlier = drafts.get(id);
-      if (!earlier) throw new DraftPersistenceError();
-      if (hasDraftContent(current)) drafts.patch(current.id, {finished: true, touchedMs: Date.now()});
-      current = drafts.patch(id, {finished: false, touchedMs: Date.now()}); unpersistedDraft = false;
-      clearUndo(); problem = null;
+      selectDraft(id);
       onSelected?.();
       page.focus({preventScroll: true});
-      renderPage();
       save();
     } catch {problem = "Keep this page open: Journal cannot restore the earlier text safely."; render();}
   });}
@@ -469,7 +485,7 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     try {
       const next = drafts.blank(snapshot()?.selectedCollectionId ?? null, date);
       if (hasDraftContent(current)) drafts.patch(current.id, {finished: true, touchedMs: Date.now()});
-      current = next; unpersistedDraft = true;
+      current = next; unpersistedDraft = true; reapproval = null; displacedDraftId = null;
       clearUndo(); problem = null; renderPage(); render(); onSelected?.();
       // A fresh, empty page already fits the viewport.
       page.focus({preventScroll: true});
@@ -576,6 +592,24 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
       render();
     });
   }
+  // A complete history read establishes whether an unselected day is empty.
+  // Keep the provisional page read-only until the matching body is available.
+  async function reopenToday(owned: JournalData): Promise<void> {
+    const blankId = current.id, today = new Date();
+    const bounds = dayBounds(today.getFullYear(), today.getMonth(), today.getDate());
+    const row = pickerEntries(bounds, drafts.list())[0];
+    const earlier = row?.draft ?? (row ? await owned.resume(row) : null);
+    await transaction(() => {
+      if (disposed || data !== owned || !owned.connection.isCurrent() || current.id !== blankId ||
+          input || memoryOnly || !reapproval || hasDraftContent(current)) return;
+      if (earlier) {
+        selectDraft(earlier.id);
+        reopeningId = earlier.recordId ? earlier.id : null;
+      }
+      reapproval = null;
+      save();
+    });
+  }
   let starting = false;
   function changed(): void {
     if (!mdbase || disposed) return;
@@ -594,6 +628,10 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     if (!input) observedCollectionId = selectedId;
     if (selectionChanged) setupConflictNotice = null;
     const currentPhase = currentSnapshot?.phase ?? null;
+    if (currentSnapshot?.problem === "installation_removed" || currentSnapshot?.problem === "access_removed" ||
+        currentPhase?.kind === "problem" && currentPhase.problem.key === "installation_scope_removed") {
+      reapproval ??= {collectionId: selectedId ?? currentSnapshot?.selection.requested?.collectionId ?? current.targetCollectionId};
+    }
     if (currentPhase?.kind === "needs_setup") {
       const checking = currentSnapshot?.readiness.checking ?? false;
       const entered = setupConflictCollectionId !== currentPhase.collectionId;
@@ -614,7 +652,7 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     if (next !== data?.connection) {
       unlistenData?.(); unlistenData = null; unlistenStatus?.(); unlistenStatus = null; unlistenEntries?.(); unlistenEntries = null; refreshEntries = null;
       opens?.dispose(); opens = null; data?.release(); data = null; types = []; type = null; catalogProblem = null;
-      displayedMemoryOnly = null; entries = []; entryPage = 0; entriesLoading = !!next && entriesDialog.open;
+      displayedMemoryOnly = null; entries = []; entriesProblem = null; entryPage = 0; entriesLoading = !!next && entriesDialog.open;
       if (next) {
         const owned = new JournalData(next, drafts); data = owned;
         let refreshing: Promise<void> | null = null, refreshAgain = false, historyLoaded = false;
@@ -628,13 +666,15 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
                 const value = await owned.entries(types);
                 if (disposed || data !== owned) return;
                 entries = value; entriesProblem = null; historyLoaded = true;
+                if (reapproval && !hasDraftContent(current)) await reopenToday(owned);
               } catch {
                 if (disposed || data !== owned) return;
                 entriesProblem = "Saved entries could not be loaded. Notes on this device are still available.";
                 historyLoaded = false;
               }
               entriesLoading = false;
-              if (entriesDialog.open) renderEntries();
+              if (reapproval) render();
+              else if (entriesDialog.open) renderEntries();
             } while (refreshAgain && !disposed && data === owned);
           })().finally(() => {refreshing = null; if (refreshAgain) void refresh();});
           return refreshing;
@@ -684,11 +724,33 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
         if (!current.targetCollectionId && selectedId && !current.legacyKey) {
           current = unpersistedDraft ? {...current, targetCollectionId: selectedId} : drafts.patch(current.id, {targetCollectionId: selectedId});
         } else if (hasDraftContent(current)) {
+          // A cleared SDK selection during approval is temporary. Keep the
+          // selected draft eligible for reopening, including after a reload.
+          if (!selectedId) displacedDraftId = current.id;
           const next = drafts.blank(selectedId);
-          drafts.patch(current.id, {finished: true, touchedMs: Date.now()}); current = next; unpersistedDraft = true; renderPage();
+          if (selectedId || !reapproval) drafts.patch(current.id, {finished: true, touchedMs: Date.now()});
+          current = next; unpersistedDraft = true; renderPage();
         } else current = unpersistedDraft ? {...current, targetCollectionId: selectedId} : drafts.patch(current.id, {targetCollectionId: selectedId});
       } catch {memoryOnly = true; problem = "Keep this page open: Journal cannot preserve its text before changing collections.";}
     }
+    if (next && reapproval?.collectionId && next.id !== reapproval.collectionId) reapproval = null;
+    if (next && reapproval && !memoryOnly && !input) {
+      if (!hasDraftContent(current)) {
+        const displaced = displacedDraftId ? drafts.get(displacedDraftId) : null;
+        const selected = displaced?.targetCollectionId === next.id ? displaced :
+          drafts.list().filter(draft => draft.targetCollectionId === next.id && !draft.finished && !draft.legacyKey && hasDraftContent(draft))
+            .sort((a, b) => b.touchedMs - a.touchedMs)[0];
+        if (selected && !selected.deletedElsewhere) selectDraft(selected.id);
+      }
+      if (hasDraftContent(current)) {
+        displacedDraftId = null;
+        reapproval = null;
+        reopeningId = current.recordId ? current.id : null;
+        save();
+        return;
+      }
+    }
+    if (next) displacedDraftId = null;
     render();
   }
   function clearCheckpoint(): void {
@@ -711,6 +773,7 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     }
   }
   listen(page, "input", () => {
+    if (page.readOnly) {page.value = current.body; return;}
     clearUndo();
     deletedCopyFeedback = "";
     inputEpoch++;
