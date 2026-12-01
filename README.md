@@ -8,7 +8,7 @@ The existing quiet writing surface, light/dark themes, folder preference and key
 
 Journal uses the public `MdbaseApplicationEntry` returned by `MdbaseConnect`. The SDK owns sign-in, popup presentation, URL selection, collection setup, readiness, the Worker and physical close. Journal subscribes to public snapshots and borrows the exact current `connection(id).records` and `connection(id).files`; it does not build another auth or storage engine.
 
-Journal shows **Offline** when the ready collection’s SDK snapshot reports an offline connection, including while writes are waiting to sync.
+Journal shows **Offline** when the ready collection’s SDK snapshot reports an offline connection, including while recent writes are waiting to sync. Stalled and rejected writes take priority and stay visible while you type.
 
 The SDK archive is the production pin declared in `package.json` and `package-lock.json`. Local builds and protected publication resolve that archive's matching `sdk-production-*.json` metadata through the same production-pin check, including its byte count, SHA-256 and SHA-512. Builds compare every installed SDK dist member with the original archive and verify the direct protocol archive against the SDK's bundled original. Consumer bundling uses already-built public SDK modules, keeps the original Worker beside its application module and preserves the packaged module directory layout.
 

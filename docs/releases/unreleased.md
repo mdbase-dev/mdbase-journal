@@ -18,4 +18,4 @@
 
 - Previous and next day arrows open that day's latest entry directly, or a blank page if it is empty. The date heading still opens the entry picker. Existing text and record identities stay preserved.
 
-- The connection notice shows “Offline” when the SDK explicitly reports an offline connection, including while changes are waiting to sync.
+- The connection notice shows “Offline” when the SDK explicitly reports an offline connection, including while recent changes are waiting to sync. If a write stalls, is rejected, or has an unknown outcome, the footer keeps the warning visible while you type.
