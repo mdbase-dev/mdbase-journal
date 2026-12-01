@@ -82,6 +82,10 @@ test("an older uncertain entry does not replace the new page's truthful Saved st
     assert.equal(drafts.get(first.id)!.savedBody, null); assert.equal(drafts.get(view.currentDraft().id)!.savedBody, "Later");
     assert.equal(h.window.document.getElementById("status")!.textContent, "Saved");
     assert.match(h.window.document.getElementById("pending-details")!.textContent!, /Original save unresolved/);
-    assert.equal(create.mock.callCount(), 2); assert.notEqual(first.path, view.currentDraft().path);
+    // The unresolved page may be sent again, but only ever as its one original record.
+    const sent = create.mock.calls.map(call => call.arguments[0] as {id: string; body: string});
+    assert.equal(sent.filter(input => input.body === "Later").length, 1);
+    assert.equal(new Set(sent.filter(input => input.body === "First").map(input => input.id)).size, 1);
+    assert.notEqual(first.path, view.currentDraft().path);
   } finally {observer.disconnect(); view.dispose(); create.mock.restore(); h.window.close(); f.close();}
 });

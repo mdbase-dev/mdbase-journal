@@ -1,5 +1,6 @@
-import {revisionOf, uuidv7, type DescribeResult, type MdbaseApplicationConnection, type RecordLease, type RecordSessionSnapshot, type RecordView, type FileRef} from "@mdbase-dev/sdk";
+import {revisionOf, type DescribeResult, type MdbaseApplicationConnection, type RecordLease, type RecordSessionSnapshot, type RecordView, type FileRef} from "@mdbase-dev/sdk";
 import {hasDraftContent, JournalDrafts, type JournalDraft} from "./drafts.js";
+import {saveNewRecord, type NewRecordStore} from "./platform/new-record.js";
 export const JOURNAL_CONTRACT = Object.freeze({id: "journal.entry", version: "0.1.0", digest: "sha256:7e95bdf03621919fb0e722e5a29b48a68d7a4eaa3a94aea033d96ea2f7ec34cc"});
 export interface JournalEntryType {readonly name: string; readonly createdField: string}
 export interface JournalEntry {readonly id: string; readonly created: string; readonly createdMs: number; readonly path: string}
@@ -218,37 +219,45 @@ export class JournalData {
       if (!this.leases.has(id)) {unpin(); if (this.unpins.get(id) === unpin) this.unpins.delete(id);}
     }
   }
+  /** The draft's `createAttempt` is where the SDK surface keeps a page's first-save intent. */
+  private intents(id: string, type?: JournalEntryType): NewRecordStore {
+    return {
+      read: () => {
+        const draft = this.drafts.get(id), attempt = draft?.createAttempt;
+        if (!draft?.targetCollectionId || !attempt) return null;
+        return {mutationId: attempt.mutationId, recordId: attempt.recordId, collection: draft.targetCollectionId, account: attempt.account, installation: attempt.installation,
+          path: attempt.path, type: attempt.typeName, frontmatter: {[attempt.createdField]: attempt.created}, body: attempt.body};
+      },
+      write: async intent => {
+        await this.drafts.mutate(() => this.drafts.patch(id, {createAttempt: intent === null ? null : {mutationId: intent.mutationId, recordId: intent.recordId, body: intent.body,
+          typeName: intent.type, createdField: type!.createdField, path: intent.path, created: String(intent.frontmatter[type!.createdField]),
+          account: intent.account, installation: intent.installation}}));
+      },
+    };
+  }
   private async acquire(id: string, type?: JournalEntryType): Promise<RecordLease> {
     let draft = this.drafts.get(id);
     if (!draft || !draft.path || !hasDraftContent(draft)) throw new Error("Write something before saving this page.");
     this.ensure(draft, !!draft.recordId);
     if (!draft.targetCollectionId) draft = await this.drafts.mutate(() => this.drafts.patch(id, {targetCollectionId: this.connection.id}));
     if (!draft.recordId) {
-      if (!draft.createAttempt) {
-        if (!type) throw new Error("Choose an entry type before creating a page.");
-        const path = draft.path;
-        if (!path) throw new Error("The original note path is missing.");
-        // Persist both original identities and exact intent BEFORE any capture.
-        const original = draft;
-        draft = await this.drafts.mutate(() => this.drafts.patch(id, {createAttempt: {mutationId: uuidv7(), recordId: uuidv7(), body: original.body,
-          typeName: type.name, createdField: type.createdField, path, created: original.created,
-          account: this.connection.scope.account, installation: this.connection.scope.installation}}));
-        const attempt = draft.createAttempt!;
-        const result = await this.connection.records.settle(this.connection.records.create({id: attempt.recordId, path: attempt.path, type: attempt.typeName,
-          frontmatter: {[attempt.createdField]: attempt.created}, body: attempt.body}, {mutationId: attempt.mutationId, signal: this.caller.signal}), {signal: this.caller.signal});
-        this.ensure(draft);
-        // A refusal is definite: nothing was created, so the next save starts a new intent.
-        if (result.outcome === "rejected") {
-          await this.drafts.mutate(() => this.drafts.patch(id, {createAttempt: null}));
-          throw new Error(result.problem.message);
-        }
-      }
-      // Confirmed or kept on this device: the SDK write ledger settles it. Read the
-      // ORIGINAL record by its pinned ID; creation is never resubmitted.
-      const attempt = draft.createAttempt!;
-      const record = await this.connection.records.get(attempt.recordId, {include: {body: true, document: true, effective: true}, signal: this.caller.signal})
-        .catch(() => {throw new Error("Keep this page open while its original save is unresolved.");});
-      this.ensure(draft); currentRecord(record, attempt.recordId);
+      if (!draft.createAttempt && !type) throw new Error("Choose an entry type before creating a page.");
+      const original = draft, path = draft.path;
+      if (!path) throw new Error("The original note path is missing.");
+      // The SDK surface owns the first save. It keeps both identities and the exact
+      // intent BEFORE any capture, settles that identity by its own receipt on every
+      // later visit, and sends the same bytes again only when the replica never had them.
+      const result = await saveNewRecord(this.connection, this.intents(id, type),
+        () => ({path, type: type!.name, frontmatter: {[type!.createdField]: original.created}, body: original.body}),
+        {signal: this.caller.signal, include: {body: true, document: true, effective: true}});
+      draft = this.drafts.get(id) ?? draft;
+      this.ensure(draft);
+      // A refusal is definite: nothing was created, so the next save starts a new intent.
+      if (result.outcome === "refused") throw new Error(result.problem.message);
+      if (result.outcome === "elsewhere") throw new Error("This note belongs to its original signed-in device.");
+      if (result.outcome !== "saved") throw new Error("Keep this page open while its original save is unresolved.");
+      const attempt = draft.createAttempt!, record = result.record;
+      currentRecord(record, attempt.recordId);
       if (record.body !== attempt.body) throw new Error("The original saved note has changed. Your local text has been preserved.");
       const confirmed = record.state.state === "confirmed";
       draft = await this.drafts.mutate(() => this.drafts.patch(id, {recordId: attempt.recordId, savedBody: confirmed ? attempt.body : null,

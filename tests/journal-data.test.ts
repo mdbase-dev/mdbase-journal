@@ -82,7 +82,7 @@ test("pending original create is not reported saved and newer typing survives co
     assert.equal(drafts.get(draft.id)?.createAttempt?.body, "Original"); assert.equal(spy.mock.callCount(), 1);
   } finally {spy.mock.restore(); data.release(); h.close();}
 });
-test("uncertain create recovery never resubmits or makes a sibling path", async () => {
+test("uncertain create recovery sends only the original identity again and never makes a sibling path", async () => {
   const h = await applicationFixture(), drafts = new JournalDrafts(memoryStorage()), draft = drafts.create(h.connection.id);
   drafts.patch(draft.id, {path: "original.md", body: "Retained"});
   const data = new JournalData(h.connection, drafts);
@@ -91,7 +91,13 @@ test("uncertain create recovery never resubmits or makes a sibling path", async 
     await assert.rejects(data.open(draft.id, journalEntryTypes(catalog())[0]!), /unknown original outcome/);
     const original = drafts.get(draft.id)!.createAttempt;
     await assert.rejects(data.open(draft.id, journalEntryTypes(catalog())[0]!));
-    assert.equal(spy.mock.callCount(), 1); assert.deepEqual(drafts.get(draft.id)?.createAttempt, original); assert.equal(drafts.get(draft.id)?.path, "original.md");
+    // The SDK never had the first attempt, so the second sends the same record and mutation again.
+    assert.equal(spy.mock.callCount(), 2);
+    for (const call of spy.mock.calls) {
+      const [input, options] = call.arguments as unknown as [{id: string; path: string; body: string}, {mutationId: string}];
+      assert.deepEqual([input.id, input.path, input.body, options.mutationId], [original!.recordId, "original.md", "Retained", original!.mutationId]);
+    }
+    assert.deepEqual(drafts.get(draft.id)?.createAttempt, original); assert.equal(drafts.get(draft.id)?.path, "original.md");
     assert.equal(drafts.get(draft.id)?.savedBody, null);
   } finally {spy.mock.restore(); data.release(); h.close();}
 });
