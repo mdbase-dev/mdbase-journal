@@ -11,3 +11,9 @@ void test("status never reads as saving or saved while offline, reconnecting or 
   assert.equal(connectionNotice({...ready, sync: {connection: "online", health: "offline", live: true, writes: {saveState: "saved_on_device"}}} as never), "saved_on_device");
   assert.equal(connectionNotice({phase: {kind: "opening"}, live: false} as never), null);
 });
+
+void test("the explicit offline connection takes precedence over liveness and pending sync", () => {
+  for (const writes of [undefined, {saveState: "saved_on_device"}]) {
+    assert.equal(connectionNotice({...ready, sync: {connection: "offline", health: null, live: true, writes}} as never), "offline");
+  }
+});
