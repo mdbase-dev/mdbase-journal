@@ -42,6 +42,7 @@ Tests use the SDK's `createTestMdbase` front door with actual SDK clients over `
 
 - Local drafts are persisted before any native capture. Failed persistence keeps text visible and refuses a remote write.
 - Draft destinations remain pinned across collection changes. Switching starts a blank page; the original note stays with its original collection.
+- After access is approved again, Journal reopens the selected draft from the approved collection. With no selection, it uses the complete history listing and reads today’s latest entry before enabling the writer. An empty day opens as a new page.
 - Creation retains the original record UUID, mutation UUID and exact intent before capture, then settles it with the SDK's `save()`. A write the log has not confirmed yet is kept on this device and the SDK write ledger settles it, also after a reload; Journal opens the record and keeps writing. A later visit reads the original record by its UUID. Only a refusal starts a new intent; Journal never retries creation at a sibling path.
 - Edits use the shared SDK record lease, autosave and flush. Only a confirmed record displays Saved.
 - Conflicts, holds, deletion or changed remote text preserve local writing instead of recreating or overwriting another record. Closing a writing view releases only its borrowed leases, never the shared client.
