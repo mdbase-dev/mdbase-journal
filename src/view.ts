@@ -7,7 +7,7 @@ import {journalConnection} from "./application.js";
 import {DraftConflictError, DraftPersistenceError, hasDraftContent, JournalDrafts, notePath, type JournalDraft} from "./drafts.js";
 import {DELETED_ENTRY_NOTICE, JournalCatalogError, JournalData, type JournalEntry, type JournalEntryType} from "./journal-data.js";
 import {DraftOpens} from "./draft-opens.js";
-import {connectionNotice, connectionNoticeLabels} from "./connection-notice.js";
+import {connectionNotice, connectionNoticeLabels} from "@mdbase-dev/ui/connection-notice";
 import {
   bundledSetupDefinitions,
   inspectSetupConflicts,
@@ -258,12 +258,15 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     // writing; "routine" autosave progress is only the dot, its words kept for
     // hover and assistive technology.
     let tone: "alert" | "notice" | "routine" = "alert";
-    const notice = connectionNotice(state, document.defaultView?.navigator.onLine ?? true);
-    if (!message && notice) {message = connectionNoticeLabels[notice]; tone = "notice";}
+    const notice = connectionNotice(state?.sync ?? null);
+    if (!message && notice) {
+      message = connectionNoticeLabels[notice];
+      tone = notice === "outcome_unknown" || notice === "sync_delayed" || notice === "attention" ? "alert" : "notice";
+    }
     if (!message && opening) {message = "Saving…"; tone = "routine";}
     if (!message && record) {
       message = record.state === "saved" && current.body === current.savedBody ? "Saved" : record.state === "saving" ? "Saving…" :
-        record.state === "saved_on_device" ? "Saved on this device; waiting for sync" : "On this device";
+        record.state === "saved_on_device" ? connectionNoticeLabels.saved_on_device : "On this device";
       tone = record.state === "saved_on_device" ? "notice" : "routine";
     }
     if (!message) tone = phase?.kind === "problem" || phase?.kind === "needs_setup" && !!setupConflict ? "alert" : phase?.kind === "ready" && data ? "routine" : "notice";
@@ -305,7 +308,7 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
         draft.reviewRequired || data?.problem(draft.id) ? "Original save needs attention" : saving?.state === "unresolved" ? "Original save unresolved" :
         saving?.state === "opening" || record?.state === "saving" ? "Saving…" :
         record && ["conflict", "recovery", "deleted", "error"].includes(record.state) ? "Original save needs attention" :
-        record?.state === "saved_on_device" ? "Saved on this device; waiting for sync" : "On this device";
+        record?.state === "saved_on_device" ? connectionNoticeLabels.saved_on_device : "On this device";
       text.textContent = `${new Date(draft.createdMs).toLocaleString()} — ${state}`; row.append(text);
       if (draft.id !== current.id && recovering(draft.id)) {
         const again = document.createElement("button"); again.type = "button"; retryButton(again, draft.id);
@@ -959,7 +962,6 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     }
     return transaction(changed);
   }) ?? (() => {});
-  if (document.defaultView) for (const name of ["online", "offline"]) listen(document.defaultView, name, render);
   listen(element("copy-conflicting-text"), "click", async () => {
     const clipboard = document.defaultView?.navigator.clipboard;
     const id = current.id, epoch = inputEpoch, body = page.value;

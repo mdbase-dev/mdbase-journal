@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {mock, test} from "node:test";
 import {readFileSync} from "node:fs";
+import type {MdbaseSnapshot} from "@mdbase-dev/sdk";
 import {JSDOM} from "jsdom";
 import {draftRevision, JournalDrafts} from "../src/drafts.js";
 import {mountJournal} from "../src/view.js";
@@ -53,6 +54,50 @@ test("the ready writing page has one level-one heading naming the current journa
     assert.equal(headings[0]!.querySelector("#browse-button")?.getAttribute("aria-controls"), "entries");
     assert.equal(headings[0]!.closest("dialog, [hidden], [aria-hidden=true]"), null);
   } finally {view.dispose(); f.close(); h.window.close();}
+});
+test("the writing footer keeps stalled and rejected writes visible until sync recovers", async () => {
+  const h = dom(), f = await applicationFixture();
+  let state = f.mdbase.getSnapshot();
+  const healthy = state.sync!;
+  const view = mountJournal(h.window.document, new JournalDrafts(memoryStorage()), {...f.mdbase, getSnapshot: () => state});
+  const status = h.window.document.querySelector("footer #status")!;
+  const button = h.window.document.getElementById("status-button")!;
+  function publish(sync: NonNullable<MdbaseSnapshot["sync"]>) {
+    state = {...state, sync};
+    f.fixture.controls.publishSnapshot(f.ready);
+  }
+  function expectAlert(message: string) {
+    assert.equal(status.textContent, message);
+    assert.equal(button.matches(".notice, .routine"), false, "quiet mode must leave this message visible");
+    assert.ok(button.querySelector(".dot.pending"));
+  }
+  try {
+    h.write("Keep my writing");
+    await until(() => status.textContent === "Saved");
+    assert.ok(h.window.document.body.classList.contains("quiet"));
+    const offline = {...healthy, connection: "offline" as const, state: "saved_on_device" as const, pending: 1,
+      pendingFor: "moment" as const};
+    publish(offline);
+    assert.equal(status.textContent, "Offline");
+    assert.ok(button.classList.contains("notice"));
+    publish({...offline, pendingFor: "long"});
+    expectAlert("Changes haven't reached the server");
+    const write = {mutationId: crypto.randomUUID(), records: [view.currentDraft().recordId!], createdAt: Date.now(),
+      state: "rejected" as const};
+    for (const [code, message] of [
+      ["permission_denied", "Changes haven't reached the server"],
+      ["outcome_unknown", "Can't confirm this change was saved yet. Keep your copy."],
+    ] as const) {
+      publish({...healthy, connection: "offline", state: "attention", attention: ["rejected"],
+        writes: {restored: true, saveState: "rejected", pending: [], rejected: [{...write,
+          problem: {code, message: code, recovery: "refresh"}}]}});
+      expectAlert(message);
+    }
+    Object.defineProperty(h.window.navigator, "onLine", {value: false});
+    publish(healthy);
+    assert.equal(status.textContent, "Saved", "the SDK snapshot owns connection status");
+    assert.ok(button.classList.contains("routine"));
+  } finally {view.dispose(); h.window.close(); await f.fixture.close();}
 });
 test("the SDK starts once while settings is closed and remains started when opened", async () => {
   const h = dom(), f = await applicationFixture();
