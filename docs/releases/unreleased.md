@@ -1,5 +1,7 @@
 # Unreleased
 
+- A first save interrupted before capture can recover with the original page identity and text when Journal reopens it.
+
 - Approving Journal access again reopens the selected entry, or today’s saved entry when no page was selected. An empty day is labelled “New page”.
 
 - On phones, the line you are typing stays visible above the keyboard and the status line instead of scrolling behind them.
