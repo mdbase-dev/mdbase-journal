@@ -168,7 +168,7 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
   let countedBody: string | null = null;
   let renderedDraftId = current.id;
   function hidingOutgoingPage(): boolean {
-    return switchingTo !== null && current.targetCollectionId !== switchingTo;
+    return !memoryOnly && switchingTo !== null && current.targetCollectionId !== switchingTo;
   }
   function renderPage(): void {
     deletedCopyFeedback = "";
@@ -318,7 +318,11 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
       return row;
     }));
     // The header switcher appears once signed in; signing in starts in settings.
-    switcherHost.toggleAttribute("hidden", !phase || ["starting", "signed_out", "unavailable", "closed"].includes(phase.kind));
+    // If preservation failed, the original text must stay available to copy.
+    // Keep the incoming collection label out of the writer until it can switch.
+    const retainedPage = memoryOnly && switchingTo !== null && current.targetCollectionId !== switchingTo;
+    switcherHost.toggleAttribute("hidden", retainedPage || !phase || ["starting", "signed_out", "unavailable", "closed"].includes(phase.kind));
+    if (retainedPage && page.value !== current.body) page.value = current.body;
     if (typeChoice.options.length !== types.length + 1 || types.some((item, index) => typeChoice.options[index + 1]?.value !== item.name)) {
       const option = (label: string, value: string) => {const item = document.createElement("option"); item.textContent = label; item.value = value; return item;};
       typeChoice.replaceChildren(option("Choose a type…", ""), ...types.map(item => option(item.name, item.name)));
@@ -629,7 +633,6 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     }
     const selectedId = currentSnapshot?.selectedCollectionId ?? null;
     const selectionChanged = selectedId !== observedCollectionId;
-    if (!input) observedCollectionId = selectedId;
     if (selectionChanged) {
       setupConflictNotice = null;
       if (selectedId && selectedId !== current.targetCollectionId && (current.targetCollectionId || selectedDrafts.has(selectedId))) {
@@ -745,6 +748,7 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
         }
       } catch {memoryOnly = true; problem = "Keep this page open: Journal cannot preserve its text before changing collections.";}
     }
+    if (!input && !memoryOnly) observedCollectionId = selectedId;
     if (switchingTo && current.targetCollectionId === switchingTo) switchingTo = null;
     if (next && pendingRestore?.collectionId && next.id !== pendingRestore.collectionId) pendingRestore = null;
     if (next && pendingRestore && !memoryOnly && !input) {
@@ -943,9 +947,12 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
       ? state.phase.collectionId : state.selectedCollectionId;
     if (destination && destination !== observedCollectionId && current.targetCollectionId && destination !== current.targetCollectionId) {
       switchingTo = destination;
-      page.value = "";
-      page.readOnly = true;
-      page.placeholder = "Loading entry…";
+      if (memoryOnly) switcherHost.hidden = true;
+      else {
+        page.value = "";
+        page.readOnly = true;
+        page.placeholder = "Loading entry…";
+      }
     } else if (switchingTo && switchingTo !== destination) {
       switchingTo = null;
       renderPage();
