@@ -50,7 +50,7 @@ test("switching away while saving and back restores the exact page without displ
     assert.equal(page.value, "");
     controls.setConnections([a.connection]);
     controls.publishSnapshot({...a.ready, status: "opening"});
-    assert.ok(page.readOnly || page.value === source, "the returning collection never offers an editable blank");
+    assert.equal(page.readOnly, true, "the returning collection never offers an editable blank");
     controls.publishSnapshot(a.ready);
     await until(() => status() === "Saved");
     assert.equal(view.currentDraft().id, id);
