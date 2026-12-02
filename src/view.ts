@@ -258,8 +258,8 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     if (!message && phase?.kind === "ready" && (phase.problem || state?.problem)) message = phase.problem?.title ?? describeError(state)?.title;
     // Never "Saving…" or "Saved" while offline, reconnecting or holding changes on this device.
     // How loudly the footer speaks. "alert" needs attention and stays put;
-    // "notice" (not syncing, not signed in) is worth knowing but recedes while
-    // writing; "routine" autosave progress is only the dot, its words kept for
+    // A notice uses a neutral dot. Offline stays visible while writing; other
+    // notices recede. Routine autosave progress is only the dot, its words kept for
     // hover and assistive technology.
     let tone: "alert" | "notice" | "routine" = "alert";
     const notice = connectionNotice(state?.sync ?? null);
@@ -290,7 +290,7 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     setText(status, statusMessage);
     const statusButton = element("status-button");
     statusButton.classList.toggle("routine", tone === "routine");
-    statusButton.classList.toggle("notice", tone === "notice");
+    statusButton.classList.toggle("notice", tone === "notice" && notice !== "offline");
     element("dot").className = tone === "alert" ? "dot pending" : message === "Saved" ? "dot saved" : "dot";
     // The footer truncates; the full explanation is also in settings.
     status.title = catalogProblem && message === catalogProblem.title ? `${message}. ${catalogProblem.detail}` : statusMessage;

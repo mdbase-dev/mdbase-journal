@@ -55,11 +55,14 @@ test("the ready writing page has one level-one heading naming the current journa
     assert.equal(headings[0]!.closest("dialog, [hidden], [aria-hidden=true]"), null);
   } finally {view.dispose(); f.close(); h.window.close();}
 });
-test("the writing footer keeps stalled and rejected writes visible until sync recovers", async () => {
+test("the writing footer keeps offline, stalled and rejected writes visible until sync recovers", async () => {
   const h = dom(), f = await applicationFixture();
   let state = f.mdbase.getSnapshot();
   const healthy = state.sync!;
   const view = mountJournal(h.window.document, new JournalDrafts(memoryStorage()), {...f.mdbase, getSnapshot: () => state});
+  const style = h.window.document.createElement("style");
+  style.textContent = readFileSync(new URL("../public/journal.css", import.meta.url), "utf8");
+  h.window.document.head.append(style);
   const status = h.window.document.querySelector("footer #status")!;
   const button = h.window.document.getElementById("status-button")!;
   function publish(sync: NonNullable<MdbaseSnapshot["sync"]>) {
@@ -72,6 +75,7 @@ test("the writing footer keeps stalled and rejected writes visible until sync re
     assert.ok(button.querySelector(".dot.pending"));
   }
   try {
+    h.page.focus();
     h.write("Keep my writing");
     await until(() => status.textContent === "Saved");
     assert.ok(h.window.document.body.classList.contains("quiet"));
@@ -79,7 +83,8 @@ test("the writing footer keeps stalled and rejected writes visible until sync re
       pendingFor: "moment" as const};
     publish(offline);
     assert.equal(status.textContent, "Offline");
-    assert.ok(button.classList.contains("notice"));
+    assert.equal(h.window.document.activeElement, h.page);
+    assert.notEqual(h.window.getComputedStyle(button).opacity, "0", "Offline stays visible while typing");
     publish({...offline, pendingFor: "long"});
     expectAlert("Changes haven't reached the server");
     const write = {mutationId: crypto.randomUUID(), records: [view.currentDraft().recordId!], createdAt: Date.now(),
