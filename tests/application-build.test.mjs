@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
-import {mkdtemp,mkdir,readFile,rm,writeFile} from "node:fs/promises";
+import {mkdtemp,mkdir,readdir,readFile,rm,writeFile} from "node:fs/promises";
 import {execFileSync} from "node:child_process";
 import {fileURLToPath,pathToFileURL} from "node:url";
 import {resolve} from "node:path";
@@ -38,7 +38,7 @@ test("consumer build retains original same-artifact Worker/native bytes and no p
     // The fixture symlinks most dependencies to this checkout, so esbuild reports
     // them by real path (../node_modules/...); they are the same locked packages.
     const inputs=Object.keys(result.application.inputs).map(path=>path.replace(/^\.\.\/(?=node_modules\/)/,"")),bundled=inputs.filter(path=>path.startsWith("node_modules/"));
-    assert.deepEqual(inputs.filter(path=>!bundled.includes(path)).sort(),["public/.well-known/mdbase-app.json","src/application.ts","src/draft-opens.ts","src/drafts.ts","src/editor-layout.ts","src/entry-picker.ts","src/grant-callback.ts","src/journal-data.ts","src/main.ts","src/returning-notice.ts","src/setup-conflicts.ts","src/view.ts","src/word-count.ts"]);
+    assert.deepEqual(inputs.filter(path=>!bundled.includes(path)).sort(),["public/.well-known/mdbase-app.json","src/application.ts","src/collection-controls.ts","src/draft-opens.ts","src/drafts.ts","src/editor-layout.ts","src/entry-picker.ts","src/grant-callback.ts","src/journal-data.ts","src/main.ts","src/returning-notice.ts","src/setup-conflicts.ts","src/view.ts","src/word-count.ts"]);
     // Bundled packages follow the published pins: each is a locked runtime (non-dev)
     // package, and the bundle carries the SDK, the shared collection UI and React.
     const lock=JSON.parse(await readFile(resolve(root,"package-lock.json"),"utf8"));
@@ -60,6 +60,18 @@ test("consumer build retains original same-artifact Worker/native bytes and no p
     // Explicit fixture build inputs exercise packaging, not registration or a
     // native browser lifecycle. Missing explicit build inputs still refuses above.
     const native=await buildApplication({output,env:{JOURNAL_REGISTERED_APPLICATION_ID:"build-fixture-only",JOURNAL_ENVIRONMENT:"production",JOURNAL_ORIGIN:"https://journal.mdbase.dev"}});
+    // Count the app entry and every static dependency, up to the unchanged external SDK.
+    const outputs = native.application.outputs;
+    const cold = new Set();
+    function include(file) {
+      if (cold.has(file)) return;
+      cold.add(file);
+      for (const edge of outputs[file].imports) if (!edge.external && edge.kind === "import-statement") include(edge.path);
+    }
+    include(Object.keys(outputs).find(file => outputs[file].entryPoint === "src/main.ts"));
+    const bytes = [...cold].reduce((sum, file) => sum + outputs[file].bytes, 0);
+    assert(!(await readdir(resolve(output,"journal-chunks"))).some(name=>name.startsWith("messages-")), "unused locale loaders must stay out of the offline shell");
+    assert(bytes <= 240_000, `Journal cold application JS: ${bytes} bytes (budget 240000)`);
     assert.equal(native.writingOnly,false);
     assert.equal(native.inputs.registeredApplicationId,"build-fixture-only");
     assert.equal(JSON.parse(await readFile(resolve(output,".well-known/mdbase-app.json"),"utf8")).homepage,"https://journal.mdbase.dev/");
