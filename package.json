@@ -22,7 +22,7 @@
   },
   "dependencies": {
     "@mdbase-dev/connect-protocol": "file:vendor/mdbase-dev-connect-protocol-0.1.0-beta.152-9b36f55c7774.tgz",
-    "@mdbase-dev/sdk": "file:vendor/sdk-be1d2754-production-0.7.1.tgz",
+    "@mdbase-dev/sdk": "file:vendor/sdk-85183596-production-0.7.2.tgz",
     "@mdbase-dev/ui": "0.4.0",
     "react": "19.2.8",
     "react-dom": "19.2.8"
