@@ -140,14 +140,14 @@ export class JournalDrafts {
   private lastRead: StoredDraft | null = null;
   private listed: Map<string, StoredDraft> | undefined;
   private read(id: string, previous: StoredDraft | null | undefined): StoredDraft | null {
-    try {
-      const bytes = this.storage.getItem(prefix + id);
-      if (!bytes) return null;
-      if (previous?.bytes === bytes) return previous.draft.id === id ? previous : null;
-      const data: unknown = JSON.parse(bytes);
-      if (!validDraft(data) || data.id !== id) return null;
-      return {bytes, draft: {...data, revision: this.revision(data.body)}};
-    } catch {return null;}
+    let bytes: string | null;
+    try {bytes = this.storage.getItem(prefix + id);} catch {throw new DraftPersistenceError();}
+    if (!bytes) return null;
+    if (previous?.bytes === bytes) return previous.draft.id === id ? previous : null;
+    let data: unknown;
+    try {data = JSON.parse(bytes);} catch {return null;}
+    if (!validDraft(data) || data.id !== id) return null;
+    return {bytes, draft: {...data, revision: this.revision(data.body)}};
   }
   get(id: string): JournalDraft | null {
     const stored = this.read(id, this.lastRead);

@@ -191,16 +191,16 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
   function render(): void {
     renderQueued = false;
     if (disposed) return;
-    opens?.retain(current.id);
     let localDrafts: JournalDraft[] | undefined;
     try {
+      opens?.retain(current.id);
       localDrafts = drafts.list();
     } catch {
       if (entriesDialog.open) entriesProblem = "Earlier notes could not be read on this device.";
       problem = "Keep this page open: Journal cannot read its drafts on this device.";
     }
     if (!memoryOnly && !input) {
-      const latest = localDrafts ? localDrafts.find(draft => draft.id === current.id) : drafts.get(current.id);
+      const latest = localDrafts?.find(draft => draft.id === current.id);
       if (latest) {
         const changedBody = latest.body !== current.body;
         if (latest.deletedElsewhere && latest.body === latest.savedBody && page.value === latest.body) {
@@ -998,7 +998,9 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
       render();
       // Only the autosave owner follows durable peer edits, including its
       // previous pages. Other tabs may display text without becoming writers.
-      const draft = key === null ? null : drafts.get(key.slice("journal.native.note.".length));
+      let draft: JournalDraft | null;
+      try {draft = key === null ? null : drafts.get(key.slice("journal.native.note.".length));}
+      catch {problem = "Keep this page open: Journal cannot read its drafts on this device."; render(); return;}
       const record = draft ? owned?.snapshot(draft.id) : null;
       if (owned === data && owned && draft && (draft.id !== current.id || !memoryOnly && !input) && opens?.owns(draft.id) && record && record.body !== draft.body) {
         let baseline = draft.id === before.id ? source : null;
