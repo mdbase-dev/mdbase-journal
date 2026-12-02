@@ -16,6 +16,23 @@ test("draft patches retain original destination and original creation capture", 
   const value = drafts.patch(draft.id, {finished: true});
   assert.equal(value.targetCollectionId, "original"); assert.deepEqual(value.createAttempt, capture); assert.equal(value.body, "Newer");
 });
+test("a failed read cannot hide a local draft or let a stale edit replace it", () => {
+  const storage = memoryStorage(), drafts = new JournalDrafts(storage);
+  const base = drafts.create(null);
+  drafts.updateBody(base, "Newer text", null);
+  const read = storage.getItem;
+  let reads = 0;
+  storage.getItem = key => {
+    if (++reads === 1) throw new Error("transient read failure");
+    return read(key);
+  };
+  assert.throws(() => drafts.updateBody(base, "Stale edit", null), DraftPersistenceError);
+  storage.getItem = () => {throw new Error("local storage is unavailable");};
+  assert.throws(() => drafts.list(), DraftPersistenceError);
+  storage.getItem = read;
+  assert.equal(drafts.get(base.id)?.body, "Newer text");
+});
+
 test("failed or silently dropped storage writes refuse native capture", () => {
   const storage = memoryStorage(); storage.setItem = () => {};
   assert.throws(() => new JournalDrafts(storage).create(null), DraftPersistenceError);
