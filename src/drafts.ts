@@ -75,7 +75,7 @@ function validDraft(value: unknown): value is JournalDraft {
   return value.savedBody === null || value.recordId !== null;
 }
 export class DraftConflictError extends Error {
-  constructor() {super("This note changed in another tab. Your text is still here. Copy your text before reloading the saved version.");}
+  constructor() {super("This note changed in another tab. Your text is still here. Copy your text before switching drafts.");}
 }
 export class DraftPersistenceError extends Error {
   constructor() {super("Keep this page open: Journal cannot preserve its text on this device.");}

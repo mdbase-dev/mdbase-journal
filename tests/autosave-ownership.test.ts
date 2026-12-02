@@ -180,6 +180,36 @@ test("typing before the catalog arrives keeps ownership and previous pages eligi
     assert.equal(a.window.document.getElementById("status")!.textContent, "Saved");
   } finally {t.catalogReady.resolve(catalog()); await t.close();}
 });
+test("choosing the other tab's local draft resumes its original save", async () => {
+  const t = await tabs(), {a, peer} = t;
+  let follower: Awaited<ReturnType<typeof t.tab>> | null = null;
+  try {
+    a.write(seed); await until(() => a.window.document.getElementById("status")!.textContent === "Saved");
+    const id = a.view.currentDraft().id, recordId = a.drafts.get(id)!.recordId!;
+    follower = await t.tab(t.peerApp);
+    assert.equal(follower.page.value, seed);
+    const previous = JSON.stringify(a.drafts.get(id));
+    follower.write(full);
+    a.write(prefix);
+    const panel = a.window.document.getElementById("draft-conflict")!;
+    await until(() => !panel.hidden);
+    a.storage(id, previous);
+    assert.equal(a.drafts.get(id)?.body, full);
+    assert.equal((await peer.get(recordId, {include: {body: true}})).body, seed);
+    a.window.document.getElementById("copy-conflicting-text")!.click();
+    assert.equal(a.page.value.slice(a.page.selectionStart, a.page.selectionEnd), prefix);
+    const choice = a.window.document.getElementById("use-saved-version")!;
+    const label = choice.textContent;
+    choice.click();
+    await until(() => a.page.value === full);
+    assert.notEqual(a.window.document.getElementById("status")!.textContent, "Saved");
+    await until(() => a.drafts.get(id)?.savedBody === full, 1000);
+    assert.equal((await peer.get(recordId, {include: {body: true}})).body, full);
+    await until(() => a.window.document.getElementById("status")!.textContent === "Saved");
+    assert.equal(label, "Use draft on this device");
+    assert.equal(panel.hidden, true);
+  } finally {follower?.close(); await t.close();}
+});
 test("an independent editor still conflicts and local text is discarded only by explicit choice", async () => {
   const t = await tabs(), {a, f, peer} = t;
   let active: Awaited<ReturnType<typeof f.records.records.open>> | null = null;

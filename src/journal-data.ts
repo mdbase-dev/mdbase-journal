@@ -385,8 +385,8 @@ export class JournalData {
     if (body === local.savedBody && revision === local.savedRecordRevision && !local.pendingRecordRevision) return local;
     return this.drafts.patch(id, {body: clean ? body : local.body, savedBody: body, savedRecordRevision: revision, pendingRecordRevision: undefined});
   }
-  setBody(id: string, body: string, source?: {body: string; revision: string | null}): Promise<void> {
-    const expectedRevision = this.drafts.get(id)?.revision;
+  setBody(id: string, body: string, source?: {body: string; revision: string | null},
+    expectedRevision = this.drafts.get(id)?.revision): Promise<void> {
     return this.drafts.mutate(() => {
       // A storage notification can wait behind newer input in the origin lock.
       // It owns the text it observed, not a fresh revision of that newer draft.

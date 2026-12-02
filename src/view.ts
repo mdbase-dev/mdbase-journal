@@ -218,7 +218,11 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     if (observed && observed.body === current.body && observed.body === page.value) displayedRecordRevision = observed.record.revision;
     element("draft-conflict").toggleAttribute("hidden", !(conflicted || current.reviewRequired || observed?.state === "conflict" || current.deletedElsewhere));
     element("draft-conflict").setAttribute("aria-label", current.deletedElsewhere ? "Deleted entry" : "Conflicting note");
-    const conflictMessage = current.deletedElsewhere ? DELETED_ENTRY_NOTICE : "This note changed elsewhere. Copy your text before using the saved version.";
+    const deviceConflict = conflicted && !current.reviewRequired && observed?.state !== "conflict";
+    const conflictMessage = current.deletedElsewhere ? DELETED_ENTRY_NOTICE : deviceConflict
+      ? "Another tab changed the draft on this device. Copy your text before switching drafts."
+      : "This note changed elsewhere. Copy your text before using the saved version.";
+    setText(element("use-saved-version"), deviceConflict ? "Use draft on this device" : "Use saved version");
     setText(conflictText, conflictMessage);
     if (!current.deletedElsewhere) deletedCopyFeedback = "";
     copyFeedback.toggleAttribute("hidden", !deletedCopyFeedback);
@@ -975,20 +979,32 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     if (current.deletedElsewhere) {
       deletedCopyFeedback = copied ? "Text copied." : "Your text is selected. Copy it before starting a new page.";
     } else {
-      problem = copied ? "Text copied. You can now use the saved version." : "Your text is selected. Copy it before using the saved version.";
+      problem = copied ? "Text copied." : "Your text is selected. Copy it before switching versions.";
     }
     render();
   });
   listen(element("use-saved-version"), "click", () => {
     const id = current.id, chosenEpoch = inputEpoch;
-    const choose = (current.reviewRequired || data?.snapshot(id)?.state === "conflict") && data ? data.useSavedVersion(id) : drafts.mutate(() => drafts.get(id));
+    const saved = current.reviewRequired || data?.snapshot(id)?.state === "conflict";
+    const choose = saved && data ? data.useSavedVersion(id) : drafts.mutate(() => drafts.get(id));
     void choose.then(value => {
       if (disposed || current.id !== id || inputEpoch !== chosenEpoch || !value) return;
+      const batch = input;
       clearCheckpoint();
       input = null;
       current = value; memoryOnly = false; conflicted = false; problem = null;
       renderPage(); save();
-    }).catch(error => {problem = error instanceof Error ? error.message : "The saved version could not be opened. Keep your text here."; render();});
+      // A conflicting input kept the autosave owner from following the peer's
+      // storage event. Resume that exact draft against the displayed edit base.
+      if (!saved && !value.reviewRequired && !value.deletedElsewhere && value.body !== value.savedBody &&
+          batch && data && batch.owned === data && opens?.owns(id) && data.snapshot(id)) {
+        return data.setBody(id, value.body, {body: batch.base.body, revision: batch.sourceRevision}, value.revision);
+      }
+    }).catch(error => {
+      if (disposed || current.id !== id || inputEpoch !== chosenEpoch) return;
+      problem = error instanceof Error ? error.message : "This version could not be opened. Keep your text here.";
+      render();
+    });
   });
   if (document.defaultView) {
     listen(document.defaultView, "storage", event => {
