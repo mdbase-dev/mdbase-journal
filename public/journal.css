@@ -28,6 +28,8 @@ textarea { field-sizing:content; display:block; width:100%; max-width:680px; min
 .dot { width:6px; height:6px; border-radius:50%; background:var(--faint); flex:none; transition:background .3s; }
 .dot.saved { background:var(--accent); } .dot.pending { background:var(--warn); }
 .status,.hint { background:var(--bg); }
+.save-status { display:flex; flex-wrap:wrap; align-items:center; column-gap:16px; min-width:0; }
+#sign-in-to-sync { min-height:44px; color:var(--accent); text-decoration:underline; background:var(--bg); }
 .status.routine span { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
 body.quiet .status.notice:not(:focus-visible) { opacity:0; pointer-events:none; }
 .hint { opacity:0; transition:opacity .6s ease; white-space:nowrap; border-radius:6px; }

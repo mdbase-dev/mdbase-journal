@@ -77,12 +77,12 @@ test("the writing footer keeps offline, stalled and rejected writes visible unti
   try {
     h.page.focus();
     h.write("Keep my writing");
-    await until(() => status.textContent === "Saved");
+    await until(() => status.textContent === "Saved to collection");
     assert.ok(h.window.document.body.classList.contains("quiet"));
     const offline = {...healthy, connection: "offline" as const, state: "saved_on_device" as const, pending: 1,
       pendingFor: "moment" as const};
     publish(offline);
-    assert.equal(status.textContent, "Offline");
+    assert.equal(status.textContent, "Offline · Waiting for sync");
     assert.equal(h.window.document.activeElement, h.page);
     assert.notEqual(h.window.getComputedStyle(button).opacity, "0", "Offline stays visible while typing");
     publish({...offline, pendingFor: "long"});
@@ -100,8 +100,8 @@ test("the writing footer keeps offline, stalled and rejected writes visible unti
     }
     Object.defineProperty(h.window.navigator, "onLine", {value: false});
     publish(healthy);
-    assert.equal(status.textContent, "Saved", "the SDK snapshot owns connection status");
-    assert.ok(button.classList.contains("routine"));
+    assert.equal(status.textContent, "Saved to collection", "the SDK snapshot owns connection status");
+    assert.equal(button.matches(".notice, .routine"), false);
   } finally {view.dispose(); h.window.close(); await f.fixture.close();}
 });
 test("the SDK starts once while settings is closed and remains started when opened", async () => {
@@ -473,12 +473,12 @@ test("reload reacquires the original confirmed entry and shows Saved without ano
   let reloaded: ReturnType<typeof mountJournal> | null = null;
   try {
     h.write("Confirmed original note");
-    await until(() => h.window.document.getElementById("status")!.textContent === "Saved" || undefined);
+    await until(() => h.window.document.getElementById("status")!.textContent === "Saved to collection" || undefined);
     const original = first.currentDraft(); first.dispose();
     const create = mock.method(f.records, "create"), save = mock.method(f.records, "settle");
     try {
       reloaded = mountJournal(h.window.document, new JournalDrafts(storage), f.mdbase);
-      await until(() => h.window.document.getElementById("status")!.textContent === "Saved" || undefined);
+      await until(() => h.window.document.getElementById("status")!.textContent === "Saved to collection" || undefined);
       assert.equal(reloaded.currentDraft().id, original.id); assert.equal(h.page.value, original.body);
       assert.equal(reloaded.currentDraft().recordId, original.recordId);
       assert.equal(create.mock.callCount(), 0); assert.equal(save.mock.callCount(), 0);
@@ -494,19 +494,26 @@ test("late catalog completion after disposal cannot start data writes or close a
   assert.equal(create.mock.callCount(), 0); assert.equal(close.mock.callCount(), 0); assert.equal(f.records.link, "open");
   describe.mock.restore(); create.mock.restore(); close.mock.restore(); h.window.close(); f.close();
 });
-test("routine autosave is only the dot; not syncing is a notice; problems stay loud", async () => {
+test("the footer keeps the save destination visible and starts sign-in without leaving the draft", async () => {
   const f = await applicationFixture(), h = dom(), view = mountJournal(h.window.document, new JournalDrafts(memoryStorage()), f.mdbase);
   const button = h.window.document.getElementById("status-button")!, dot = h.window.document.getElementById("dot")!;
+  const signInToSync = h.window.document.querySelector<HTMLButtonElement>("#sign-in-to-sync")!;
   try {
     h.write("Quiet note");
-    await until(() => h.window.document.getElementById("status")!.textContent === "Saved" || undefined, 1000);
-    assert.equal(button.classList.contains("routine"), true); assert.equal(button.classList.contains("notice"), false);
+    await until(() => h.window.document.getElementById("status")!.textContent === "Saved to collection" || undefined, 1000);
+    assert.equal(button.matches(".notice, .routine"), false);
     assert.equal(dot.className, "dot saved");
-    assert.match(button.getAttribute("aria-label")!, /Saved$/, "the words stay available to assistive technology");
+    assert.equal(signInToSync.hidden, true);
     f.fixture.controls.publishSnapshot(snapshot());
-    assert.match(h.window.document.getElementById("status")!.textContent!, /Sign in to save/);
-    assert.equal(button.classList.contains("notice"), true); assert.equal(button.classList.contains("routine"), false);
+    assert.equal(signInToSync.hidden, false);
+    assert.equal(signInToSync.textContent, "Sign in to sync");
+    h.page.focus(); h.write("Browser draft");
+    await until(() => h.window.document.getElementById("status")!.textContent === "Draft saved in this browser" || undefined);
+    assert.equal(button.matches(".notice, .routine"), false);
     assert.equal(dot.className, "dot");
+    h.click("sign-in-to-sync");
+    await until(() => f.fixture.controls.observedActions().some(call => call.action === "authorize") || undefined);
+    assert.equal(h.page.value, "Browser draft");
   } finally {view.dispose(); f.close(); h.window.close();}
   const local = dom(), storage = memoryStorage(), drafts = new JournalDrafts(storage), quiet = mountJournal(local.window.document, drafts, null);
   const fail = mock.method(storage, "setItem", () => {throw new Error("Storage full");});

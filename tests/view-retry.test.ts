@@ -21,14 +21,14 @@ void test("Retry appears only for an unknown save outcome and settles the origin
   const view = mountJournal(h.window.document, drafts, f.mdbase);
   const status = h.window.document.getElementById("status")!, retry = h.window.document.getElementById("retry-button") as HTMLButtonElement;
   try {
-    h.write("First"); await until(() => status.textContent === "Saved");
+    h.write("First"); await until(() => status.textContent === "Saved to collection");
     assert.equal(retry.hidden, true);
     const receipt = mock.method(f.records, "awaitReceipt", async () => {throw new Error("connection lost before the outcome");});
     h.write("First, revised"); await until(() => !retry.hidden);
     assert.equal(retry.textContent, "Retry saving"); assert.equal(update.mock.callCount(), 1);
     receipt.mock.mockImplementation(original); retry.click();
     assert.equal(retry.disabled, true);
-    await until(() => status.textContent === "Saved" && retry.hidden);
+    await until(() => status.textContent === "Saved to collection" && retry.hidden);
     assert.equal(update.mock.callCount(), 1, "Retry settles the original write without resubmitting it");
     assert.equal((await f.records.get(drafts.get(view.currentDraft().id)!.recordId!, {include: {body: true}})).body, "First, revised");
     receipt.mock.restore();
@@ -43,9 +43,9 @@ void test("a write kept on this device while offline does not offer Retry", {tim
     await new Promise(resolve => setTimeout(resolve, 200));
     assert.equal(drafts.get(view.currentDraft().id)?.savedBody, null, "still waiting for sync");
     assert.equal(retry.hidden, true); assert.equal(h.window.document.body.classList.contains("retry"), false);
-    assert.equal(status.textContent, "Saved on this device");
+    assert.equal(status.textContent, "Waiting for sync");
     f.replica.setOnline(true); f.replica.confirmAll();
-    await until(() => status.textContent === "Saved"); assert.equal(retry.hidden, true);
+    await until(() => status.textContent === "Saved to collection"); assert.equal(retry.hidden, true);
   } finally {view.dispose(); h.window.close(); f.close();}
 });
 
@@ -56,7 +56,7 @@ test("a revoked installation can reopen a confirmed entry and save another edit 
   const create = mock.method(f.records, "create");
   try {
     h.write("Baseline");
-    await until(() => status() === "Saved");
+    await until(() => status() === "Saved to collection");
     const id = view.currentDraft().recordId!;
     const {controls} = f.fixture;
     controls.setConnections([]);
@@ -66,11 +66,11 @@ test("a revoked installation can reopen a confirmed entry and save another edit 
     assert.match(status(), /Access was removed/);
     controls.setConnections([{...f.connection, scope: {...f.connection.scope, installation: crypto.randomUUID()}}]);
     controls.publishSnapshot(f.ready);
-    await until(() => status() === "Saved" || status().includes("unresolved"));
-    assert.equal(status(), "Saved");
+    await until(() => status() === "Saved to collection" || status().includes("unresolved"));
+    assert.equal(status(), "Saved to collection");
     assert.equal(view.currentDraft().body, "Baseline");
     h.write("Baseline plus another edit");
-    await until(() => drafts.get(view.currentDraft().id)?.savedBody === "Baseline plus another edit" && status() === "Saved");
+    await until(() => drafts.get(view.currentDraft().id)?.savedBody === "Baseline plus another edit" && status() === "Saved to collection");
     assert.equal((await f.records.get(id, {include: {body: true}})).body, "Baseline plus another edit");
     assert.equal(create.mock.callCount(), 1);
   } finally {view.dispose(); create.mock.restore(); h.window.close(); await f.fixture.close();}

@@ -49,7 +49,7 @@ test("fast offline input through the origin lock keeps its complete text after r
   const status = window.document.getElementById("status")!;
   function input(value: string) {page.value = value; page.dispatchEvent(new window.Event("input", {bubbles: true}));}
   try {
-    input("Seed"); await until(() => status.textContent === "Saved");
+    input("Seed"); await until(() => status.textContent === "Saved to collection");
     f.replica.setOnline(false);
     const extra = "\n[test] offline rapid writing stays whole";
     for (const char of extra) {input(page.value + char); await new Promise(resolve => setTimeout(resolve, 0));}
@@ -60,7 +60,7 @@ test("fast offline input through the origin lock keeps its complete text after r
     assert.equal(drafts.get(view.currentDraft().id)?.body, expected);
     assert.equal(window.document.getElementById("draft-conflict")!.hidden, true);
     f.replica.setOnline(true); f.replica.confirmAll();
-    await until(() => status.textContent === "Saved");
+    await until(() => status.textContent === "Saved to collection");
     assert.equal((await f.records.get(drafts.get(view.currentDraft().id)!.recordId!, {include: {body: true}})).body, expected);
   } finally {view.dispose(); window.close(); f.close();}
 });

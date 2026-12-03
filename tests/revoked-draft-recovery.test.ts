@@ -103,7 +103,7 @@ for (const selected of ["older", "today", "none", "empty day"] as const) {
     const gate = deferred<void>();
     try {
       if (selected === "older" || selected === "today") {
-        await until(() => status() === "Saved");
+        await until(() => status() === "Saved to collection");
         assert.equal(page.value, expected!.body);
       }
       f.fixture.controls.setConnections([]);
@@ -139,7 +139,7 @@ for (const selected of ["older", "today", "none", "empty day"] as const) {
       }
       gate.resolve();
       if (expected) {
-        await until(() => status() === "Saved");
+        await until(() => status() === "Saved to collection");
         assert.equal(view.currentDraft().recordId, expected.id);
         assert.equal(page.value, expected.body);
       } else {
