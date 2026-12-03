@@ -2,7 +2,7 @@ import {editorLayout} from "./editor-layout.js";
 import {wordCounter} from "./word-count.js";
 import {dayBounds, entryButtonRenderer, visibleEntries, type PickerEntry} from "./entry-picker.js";
 import {describeDiagnostic, describeError, type Mdbase, type MdbaseSnapshot} from "@mdbase-dev/sdk";
-import {mountCollectionUi, type MountedCollectionUi} from "@mdbase-dev/ui/collections";
+import type {MountCollectionUiOptions} from "@mdbase-dev/ui/collections";
 import {journalConnection} from "./application.js";
 import {DraftConflictError, DraftPersistenceError, hasDraftContent, JournalDrafts, notePath, type JournalDraft} from "./drafts.js";
 import {DELETED_ENTRY_NOTICE, JournalCatalogError, JournalData, type JournalEntry, type JournalEntryType} from "./journal-data.js";
@@ -130,8 +130,15 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
   const listen = (target: EventTarget, name: string, handler: EventListener) => target.addEventListener(name, handler, {signal: caller.signal});
   const snapshot = (): MdbaseSnapshot | null => mdbase?.getSnapshot() ?? null;
   // Shared collection UI. Without an SDK (a writing-only build) neither is mounted.
-  let switcher: MountedCollectionUi | null = null;
-  let panel: MountedCollectionUi | null = null;
+  let switcherRequested = false;
+  let panelRequested = false;
+  function mountControls(host: HTMLElement, options: MountCollectionUiOptions): void {
+    void import("./collection-controls.js").then(({mountJournalControls}) => {
+      mountJournalControls(host, options, caller.signal);
+    }).catch(() => {
+      if (!disposed) host.textContent = "Collection controls could not load. Reload to try again.";
+    });
+  }
   if (!mdbase) element("collection-row").hidden = true;
   /** Only a genuine recovery (an original write whose outcome is unknown) offers
    * Retry; writes kept on this device settle on their own. */
@@ -336,7 +343,10 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     }
     typeChoice.value = type?.name ?? "";
     element("type-row").toggleAttribute("hidden", types.length < 2);
-    if (!switcherHost.hidden && mdbase && !switcher) switcher = mountCollectionUi(switcherHost, {part: "switcher", variant: "compact", mdbase, app});
+    if (!switcherHost.hidden && mdbase && !switcherRequested) {
+      switcherRequested = true;
+      mountControls(switcherHost, {part: "switcher", variant: "compact", mdbase, app});
+    }
     const retryCurrent = recovering(current.id), retryElement = element<HTMLButtonElement>("retry-button");
     retryElement.toggleAttribute("hidden", !retryCurrent); retryButton(retryElement, current.id);
     document.body.classList.toggle("retry", retryCurrent);
@@ -854,7 +864,10 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
   listen(element("retry-button"), "click", () => retry(current.id));
   let menuOpener: HTMLElement | null = null;
   function openMenu(opener: HTMLElement): void {
-    if (mdbase && !panel) panel = mountCollectionUi(element("collection-panel"), {part: "panel", autoStart: false, mdbase, app});
+    if (mdbase && !panelRequested) {
+      panelRequested = true;
+      mountControls(element("collection-panel"), {part: "panel", autoStart: false, mdbase, app});
+    }
     menuOpener = opener; element<HTMLInputElement>("folder").value = folder; render(); menu.showModal();
   }
   listen(element("menu-button"), "click", event => openMenu(event.currentTarget as HTMLElement));
@@ -1046,7 +1059,6 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
   return {currentDraft: () => input ? {...current, revision: drafts.revision(current.body)} : current, newPage, undoNewPage, dispose() {
     if (disposed) return;
     disposed = true; caller.abort(); setupConflictController?.abort(); setupConflictController = null; clearUndo(); unlistenApp(); unlistenData?.(); unlistenStatus?.(); unlistenEntries?.(); opens?.dispose(); data?.release();
-    panel?.unmount(); switcher?.unmount();
     // No SDK replacement, physical close or borrowed-client shutdown on disposal.
   }};
 }

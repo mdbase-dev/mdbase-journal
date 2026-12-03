@@ -2,7 +2,7 @@ import {buildOfflineShell} from "@mdbase-dev/sdk/offline-shell/build";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import {execFileSync} from "node:child_process";
-import {readFile,readdir,writeFile,mkdir,access} from "node:fs/promises";
+import {readFile,readdir,writeFile,mkdir,access,unlink} from "node:fs/promises";
 import {fileURLToPath,pathToFileURL} from "node:url";
 import {dirname,resolve} from "node:path";
 import {build} from "esbuild";
@@ -104,13 +104,28 @@ export async function buildApplication({writingOnly=false,env=process.env,output
   const commit=env.JOURNAL_BUILD_COMMIT;
   if(commit!==undefined&&!/^[a-f0-9]{40}$/.test(commit))throw new Error("Full Journal build commit required");
   const entry=commit?`assets/index-journal-${commit.slice(0,12)}.js`:"journal.js";
-  const sdkEntry=commit?"../sdk/application/sdk.js":"./sdk/application/sdk.js";
-  const grantEntry=commit?"../sdk/application/app-grant.js":"./sdk/application/app-grant.js";
-  const app=await build({absWorkingDir:root,entryPoints:["src/main.ts"],bundle:true,platform:"browser",format:"esm",target:"es2022",
-    outfile:resolve(output,entry),metafile:true,define:{JOURNAL_APPLICATION_INPUTS:JSON.stringify(inputs),"process.env.NODE_ENV":JSON.stringify("production")},
+  const sdkEntry="/sdk/application/sdk.js";
+  const grantEntry="/sdk/application/app-grant.js";
+  const app=await build({absWorkingDir:root,entryPoints:[{in:"src/main.ts",out:entry.slice(0,-3)}],bundle:true,platform:"browser",format:"esm",target:"es2022",
+    outdir:output,splitting:true,chunkNames:"journal-chunks/[name]-[hash]",metafile:true,define:{JOURNAL_APPLICATION_INPUTS:JSON.stringify(inputs),"process.env.NODE_ENV":JSON.stringify("production")},
     plugins:[{name:"public-sdk-entry",setup(builder){builder.onResolve({filter:/^@mdbase-dev\/sdk$/},()=>({path:sdkEntry,external:true}));
       builder.onResolve({filter:/^@mdbase-dev\/sdk\/app-grant$/},()=>({path:grantEntry,external:true}));
       if(manifest)builder.onLoad({filter:/[\\/]public[\\/]\.well-known[\\/]mdbase-app\.json$/},()=>({contents:JSON.stringify(manifest),loader:"json"}));}}]});
+  // esbuild can emit chunks for imports it subsequently tree-shakes (e.g. unused
+  // locale loaders). Only reachable chunks belong in the SDK's offline precache.
+  const outputs=app.metafile.outputs, reachable=new Set();
+  function visit(file){
+    if(reachable.has(file))return;
+    reachable.add(file);
+    for(const edge of outputs[file].imports)if(!edge.external)visit(edge.path);
+  }
+  visit(Object.keys(outputs).find(file=>outputs[file].entryPoint==="src/main.ts"));
+  const chunkDirectory=resolve(output,"journal-chunks");
+  const shipped=new Set([...reachable].map(file=>resolve(root,file)));
+  for(const name of await readdir(chunkDirectory)){
+    const file=resolve(chunkDirectory,name);
+    if(/^[\w.-]+-[A-Z0-9]{8}\.js$/.test(name)&&!shipped.has(file))await unlink(file);
+  }
   if(commit){
     const path=resolve(output,"index.html"),html=await readFile(path,"utf8"),needle='<script type="module" src="/journal.js"></script>';
     if(html.split(needle).length!==2)throw new Error("Unique Journal entry marker required");
@@ -122,7 +137,7 @@ export async function buildApplication({writingOnly=false,env=process.env,output
   await build({entryPoints:[fileURLToPath(import.meta.resolve("@mdbase-dev/ui/collections.css"))],bundle:true,
     outfile:resolve(output,"mdbase-collections.css"),logLevel:"warning"});
   await assertStylesheetsShipped(output);
-  const imports=Object.values(app.metafile.outputs)[0].imports;
+  const imports=Object.values(app.metafile.outputs).flatMap(chunk=>chunk.imports.filter(reference=>reference.external));
   assert(imports.length>0);
   assert.deepEqual([...new Set(imports.filter(x=>x.kind!=="dynamic-import").map(x=>x.path))],[sdkEntry]);
   assert.deepEqual(imports.filter(x=>x.kind==="dynamic-import").map(x=>x.path),[grantEntry]);
