@@ -197,7 +197,7 @@ test("a queued autosave rejected as deleted offers to copy the unsaved text with
   const create = mock.method(h.records, "create"), update = mock.method(h.records, "update");
   Object.defineProperty(window.navigator, "clipboard", {value: {writeText: async (text: string) => copied.resolve(text)}});
   try {
-    await until(() => status.textContent === "Saved");
+    await until(() => status.textContent === "Saved to collection");
     h.replica.setOnline(false);
     const unsaved = `${draft.body}\nWritten offline`;
     page.value = unsaved;

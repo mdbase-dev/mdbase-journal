@@ -36,8 +36,8 @@ export function typesProblem(error: unknown): TypesProblem {
   return {title: "Journal couldn't read this collection's entry types", detail: `Reload to try again. ${kept}`};
 }
 /** Writing over the page's one mdbase entry. Local text never depends on sign-in.
- * The shared collection UI owns sign-in, the collection list, setup, problems and
- * sign-out (settings panel and header switcher); the view only releases its
+ * The shared collection UI owns the collection list, setup, problems and sign-out
+ * (settings panel and header switcher); the view only releases its
  * subscriptions and borrowed record leases. */
 export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: Mdbase | null): JournalView {
   const element = <T extends HTMLElement>(id: string): T => {
@@ -51,6 +51,7 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
   const copyFeedback = element("deleted-copy-feedback");
   const typeChoice = element<HTMLSelectElement>("entry-type");
   const status = element("status");
+  const signInToSync = element<HTMLButtonElement>("sign-in-to-sync");
   const pending = element("pending-count");
   const switcherHost = element("collection-switcher");
   const caller = new (document.defaultView?.AbortController ?? AbortController)();
@@ -64,6 +65,8 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
   let types: JournalEntryType[] = [];
   let type: JournalEntryType | null = null;
   let problem: string | null = null;
+  let signingIn = false;
+  let signInProblem: string | null = null;
   let setupConflict: SetupConflictGuidance | null = null;
   let setupConflictCollectionId: string | null = null;
   let setupConflictChecking = false;
@@ -263,22 +266,26 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     if (!message && record && ["conflict", "recovery", "deleted", "error"].includes(record.state)) message = "Your text is on this device. Resolve its original save before continuing.";
     if (!message && catalogProblem) message = catalogProblem.title;
     if (!message && phase?.kind === "ready" && (phase.problem || state?.problem)) message = phase.problem?.title ?? describeError(state)?.title;
-    // Never "Saving…" or "Saved" while offline, reconnecting or holding changes on this device.
-    // How loudly the footer speaks. "alert" needs attention and stays put;
-    // A notice uses a neutral dot. Offline stays visible while writing; other
-    // notices recede. Routine autosave progress is only the dot, its words kept for
-    // hover and assistive technology.
+    // Save destinations and offline status stay visible while writing.
+    // Routine autosave progress uses the dot and keeps its words for hover.
     let tone: "alert" | "notice" | "routine" = "alert";
     const notice = connectionNotice(state?.sync ?? null);
+    const signedOut = phase?.kind === "signed_out";
+    const waitingForSync = "Waiting for sync";
+    const savedToCollection = "Saved to collection";
+    const browserDraft = hasDraftContent(current) && !unpersistedDraft ? "Draft saved in this browser" : "Draft stays in this browser";
+    if (!message && signedOut) message = signInProblem ?? undefined;
     if (!message && notice) {
-      message = connectionNoticeLabels[notice];
+      const queued = record?.state === "saved_on_device" || (state?.sync?.pending ?? 0) > 0;
+      message = queued && notice === "offline" ? `${connectionNoticeLabels.offline} · ${waitingForSync}` :
+        queued && notice === "saved_on_device" ? waitingForSync : connectionNoticeLabels[notice];
       tone = notice === "outcome_unknown" || notice === "sync_delayed" || notice === "attention" ? "alert" : "notice";
     }
     if (!message && opening) {message = "Saving…"; tone = "routine";}
     if (!message && record) {
-      message = record.state === "saved" && current.body === current.savedBody ? "Saved" : record.state === "saving" ? "Saving…" :
-        record.state === "saved_on_device" ? connectionNoticeLabels.saved_on_device : "On this device";
-      tone = record.state === "saved_on_device" ? "notice" : "routine";
+      message = record.state === "saved" && current.body === current.savedBody ? savedToCollection : record.state === "saving" ? "Saving…" :
+        record.state === "saved_on_device" ? waitingForSync : "On this device";
+      tone = message === savedToCollection || message === waitingForSync ? "notice" : "routine";
     }
     if (!message) tone = phase?.kind === "problem" || phase?.kind === "needs_setup" && !!setupConflict ? "alert" : phase?.kind === "ready" && data ? "routine" : "notice";
     if (!message) message = !phase ? "On this device. Sign-in is unavailable in this build." :
@@ -289,7 +296,7 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
       phase.kind === "needs_setup" ? (setupConflict ? `Resolve Journal setup conflict in ${name}` : `Set up Journal in ${name}`) :
       phase.kind === "problem" ? `${phase.problem.title}. Your text stays on this device.` :
       phase.kind === "choosing" ? "Choose a collection. Your text stays on this device." :
-      data ? "On this device" : "On this device. Sign in to save.";
+      signedOut ? browserDraft : "On this device";
     const warning = state?.saveWarning ? describeError(state.saveWarning) : null;
     if (warning) tone = "alert";
     const statusMessage = warning ? `${message} · ${warning.message}` : message;
@@ -297,8 +304,10 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     setText(status, statusMessage);
     const statusButton = element("status-button");
     statusButton.classList.toggle("routine", tone === "routine");
-    statusButton.classList.toggle("notice", tone === "notice" && notice !== "offline");
-    element("dot").className = tone === "alert" ? "dot pending" : message === "Saved" ? "dot saved" : "dot";
+    statusButton.classList.toggle("notice", tone === "notice" && !signedOut && notice !== "offline" && message !== waitingForSync && message !== savedToCollection);
+    element("dot").className = tone === "alert" ? "dot pending" : message === savedToCollection ? "dot saved" : "dot";
+    signInToSync.hidden = !signedOut;
+    signInToSync.disabled = signingIn || memoryOnly;
     // The footer truncates; the full explanation is also in settings.
     status.title = catalogProblem && message === catalogProblem.title ? `${message}. ${catalogProblem.detail}` : statusMessage;
     status.setAttribute("role", problem ? "alert" : "status");
@@ -871,6 +880,17 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     menuOpener = opener; element<HTMLInputElement>("folder").value = folder; render(); menu.showModal();
   }
   listen(element("menu-button"), "click", event => openMenu(event.currentTarget as HTMLElement));
+  listen(signInToSync, "click", () => {
+    if (!mdbase || signingIn || memoryOnly || snapshot()?.phase.kind !== "signed_out") return;
+    signingIn = true; signInProblem = null;
+    void mdbase.signIn({signal: caller.signal}).catch(error => {
+      if (!disposed) signInProblem = describeError(error)?.message ?? "Sign-in failed. Try again.";
+    }).finally(() => {
+      signingIn = false;
+      if (!disposed) render();
+    });
+    render();
+  });
   listen(element("close-menu"), "click", () => menu.close());
   listen(menu, "close", () => {
     setupConflictNotice = null;

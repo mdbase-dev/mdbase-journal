@@ -66,7 +66,7 @@ test("idle status sweep never autosaves a peer prefix; owner saves the complete 
   let lease: Awaited<ReturnType<typeof f.records.records.open>> | null = null;
   try {
     const blank = b.view.currentDraft().id;
-    a.write(seed); await until(() => a.window.document.getElementById("status")!.textContent === "Saved");
+    a.write(seed); await until(() => a.window.document.getElementById("status")!.textContent === "Saved to collection");
     const id = a.view.currentDraft().id, recordId = a.drafts.get(id)!.recordId!;
     lease = await f.records.records.open(recordId, {autosave: {idleMs: 1200}, requireLive: true});
     a.write(prefix); await until(() => lease!.session.getSnapshot().body === prefix);
@@ -78,7 +78,7 @@ test("idle status sweep never autosaves a peer prefix; owner saves the complete 
     const passive = await peer.records.open(recordId, {autosave: {idleMs: 1200}, requireLive: true});
     try {assert.equal((await passive.session.flush()).ok, true);} finally {passive.release();}
     assert.equal((await lease.session.flush()).ok, true);
-    await until(() => a.window.document.getElementById("status")!.textContent === "Saved");
+    await until(() => a.window.document.getElementById("status")!.textContent === "Saved to collection");
     assert.equal((await f.records.get(recordId, {include: {body: true}})).body, full);
     assert.equal(a.page.value, full); assert.equal(a.drafts.get(id)?.body, full);
     assert.equal(a.window.document.getElementById("draft-conflict")!.hidden, true);
@@ -94,7 +94,7 @@ test("closing the owner hands its latest unfinished draft to an idle tab", async
   let fresh: MdbaseClient | null = null;
   let lease: Awaited<ReturnType<typeof peer.records.open>> | null = null;
   try {
-    a.write(seed); await until(() => a.window.document.getElementById("status")!.textContent === "Saved");
+    a.write(seed); await until(() => a.window.document.getElementById("status")!.textContent === "Saved to collection");
     const id = a.view.currentDraft().id, recordId = a.drafts.get(id)!.recordId!;
     a.write(prefix); await until(() => a.drafts.get(id)?.body === prefix);
     t.status(); await new Promise<void>(resolve => setImmediate(resolve));
@@ -112,7 +112,7 @@ test("closing the owner hands its latest unfinished draft to an idle tab", async
     assert.equal(b.page.value, "", "background recovery leaves the idle page alone");
     fresh = await f.replica.client();
     reloaded = await t.tab(t.application(fresh));
-    await until(() => reloaded!.window.document.getElementById("status")!.textContent === "Saved");
+    await until(() => reloaded!.window.document.getElementById("status")!.textContent === "Saved to collection");
     const resumed = await fresh.records.open(recordId, {autosave: {idleMs: 1200}, requireLive: true});
     try {
       reloaded.write(full + " Continued after reload.");
@@ -128,7 +128,7 @@ test("startup restoration follows peer text without creating another writer", as
   const updateB = mock.method(peer, "update");
   let lease: Awaited<ReturnType<typeof f.records.records.open>> | null = null;
   try {
-    a.write(seed); await until(() => a.window.document.getElementById("status")!.textContent === "Saved");
+    a.write(seed); await until(() => a.window.document.getElementById("status")!.textContent === "Saved to collection");
     const id = a.view.currentDraft().id, recordId = a.drafts.get(id)!.recordId!;
     lease = await f.records.records.open(recordId, {autosave: {idleMs: 1200}, requireLive: true});
     a.write(prefix); await until(() => lease!.session.getSnapshot().body === prefix);
@@ -148,7 +148,7 @@ test("the owner follows peer edits to its previous page without a second session
   let lease: Awaited<ReturnType<typeof f.records.records.open>> | null = null;
   const updateB = mock.method(peer, "update");
   try {
-    a.write(seed); await until(() => a.window.document.getElementById("status")!.textContent === "Saved");
+    a.write(seed); await until(() => a.window.document.getElementById("status")!.textContent === "Saved to collection");
     const id = a.view.currentDraft().id, recordId = a.drafts.get(id)!.recordId!;
     lease = await f.records.records.open(recordId, {autosave: {idleMs: 1200}, requireLive: true});
     a.write(prefix); await until(() => lease!.session.getSnapshot().body === prefix);
@@ -177,14 +177,14 @@ test("typing before the catalog arrives keeps ownership and previous pages eligi
     a.write("Current page"); const second = a.view.currentDraft().id;
     t.catalogReady.resolve(catalog());
     await until(() => a.drafts.get(first)?.savedBody === "Earlier unfinished page" && a.drafts.get(second)?.savedBody === "Current page");
-    assert.equal(a.window.document.getElementById("status")!.textContent, "Saved");
+    assert.equal(a.window.document.getElementById("status")!.textContent, "Saved to collection");
   } finally {t.catalogReady.resolve(catalog()); await t.close();}
 });
 test("choosing the other tab's local draft resumes its original save", async () => {
   const t = await tabs(), {a, peer} = t;
   let follower: Awaited<ReturnType<typeof t.tab>> | null = null;
   try {
-    a.write(seed); await until(() => a.window.document.getElementById("status")!.textContent === "Saved");
+    a.write(seed); await until(() => a.window.document.getElementById("status")!.textContent === "Saved to collection");
     const id = a.view.currentDraft().id, recordId = a.drafts.get(id)!.recordId!;
     follower = await t.tab(t.peerApp);
     assert.equal(follower.page.value, seed);
@@ -202,10 +202,10 @@ test("choosing the other tab's local draft resumes its original save", async () 
     const label = choice.textContent;
     choice.click();
     await until(() => a.page.value === full);
-    assert.notEqual(a.window.document.getElementById("status")!.textContent, "Saved");
+    assert.notEqual(a.window.document.getElementById("status")!.textContent, "Saved to collection");
     await until(() => a.drafts.get(id)?.savedBody === full, 1000);
     assert.equal((await peer.get(recordId, {include: {body: true}})).body, full);
-    await until(() => a.window.document.getElementById("status")!.textContent === "Saved");
+    await until(() => a.window.document.getElementById("status")!.textContent === "Saved to collection");
     assert.equal(label, "Use draft on this device");
     assert.equal(panel.hidden, true);
   } finally {follower?.close(); await t.close();}
@@ -215,7 +215,7 @@ test("an independent editor still conflicts and local text is discarded only by 
   let active: Awaited<ReturnType<typeof f.records.records.open>> | null = null;
   let editor: Awaited<ReturnType<typeof peer.records.open>> | null = null;
   try {
-    a.write(seed); await until(() => a.window.document.getElementById("status")!.textContent === "Saved");
+    a.write(seed); await until(() => a.window.document.getElementById("status")!.textContent === "Saved to collection");
     const id = a.view.currentDraft().id, recordId = a.drafts.get(id)!.recordId!;
     active = await f.records.records.open(recordId, {autosave: {idleMs: 1200}, requireLive: true});
     editor = await peer.records.open(recordId, {autosave: false});
@@ -241,7 +241,7 @@ test("a delayed peer edit of a hidden page cannot borrow a later outside revisio
   let active: Awaited<ReturnType<typeof f.records.records.open>> | null = null;
   let editor: Awaited<ReturnType<typeof peer.records.open>> | null = null;
   try {
-    a.write(seed); await until(() => a.window.document.getElementById("status")!.textContent === "Saved");
+    a.write(seed); await until(() => a.window.document.getElementById("status")!.textContent === "Saved to collection");
     const id = a.view.currentDraft().id, recordId = a.drafts.get(id)!.recordId!;
     active = await f.records.records.open(recordId, {autosave: {idleMs: 1200}, requireLive: true});
     follower = await t.tab(t.peerApp);
@@ -267,7 +267,7 @@ test("queued input on the current page cannot skip the previous page's last peer
   let follower: Awaited<ReturnType<typeof t.tab>> | null = null;
   let active: Awaited<ReturnType<typeof f.records.records.open>> | null = null;
   try {
-    a.write(seed); await until(() => a.window.document.getElementById("status")!.textContent === "Saved");
+    a.write(seed); await until(() => a.window.document.getElementById("status")!.textContent === "Saved to collection");
     const id = a.view.currentDraft().id, recordId = a.drafts.get(id)!.recordId!;
     active = await f.records.records.open(recordId, {autosave: {idleMs: 1200}, requireLive: true});
     a.write(prefix); await until(() => active!.session.getSnapshot().body === prefix);
@@ -288,7 +288,7 @@ for (const hideOwner of [true, false]) test(`a conflict is recoverable from anot
   let active: Awaited<ReturnType<typeof f.records.records.open>> | null = null;
   let editor: Awaited<ReturnType<typeof peer.records.open>> | null = null;
   try {
-    a.write(seed); await until(() => a.window.document.getElementById("status")!.textContent === "Saved");
+    a.write(seed); await until(() => a.window.document.getElementById("status")!.textContent === "Saved to collection");
     const id = a.view.currentDraft().id, recordId = a.drafts.get(id)!.recordId!;
     active = await f.records.records.open(recordId, {autosave: {idleMs: 1200}, requireLive: true});
     a.write(full); await until(() => active!.session.getSnapshot().body === full);
@@ -303,7 +303,7 @@ for (const hideOwner of [true, false]) test(`a conflict is recoverable from anot
     assert.equal(follower.page.value, full);
     follower.window.document.getElementById("use-saved-version")!.click();
     await until(() => follower!.page.value === "Independent edit");
-    await until(() => follower!.window.document.getElementById("status")!.textContent === "Saved");
+    await until(() => follower!.window.document.getElementById("status")!.textContent === "Saved to collection");
     a.storage(id);
     assert.equal(a.drafts.get(id)?.reviewRequired, false);
     const resumed = await peer.records.open(recordId, {autosave: {idleMs: 1200}, requireLive: true});

@@ -72,7 +72,7 @@ test("an older uncertain entry does not replace the new page's truthful Saved st
   const original = f.records.create.bind(f.records);
   const create = mock.method(f.records, "create", async (...args: Parameters<typeof original>) => {if (args[0].body === "First") throw new Error("unknown original outcome"); return original(...args);});
   const saved = deferred<void>(), status = h.window.document.getElementById("status")!;
-  const observer = new h.window.MutationObserver(() => {if (status.textContent === "Saved") saved.resolve();});
+  const observer = new h.window.MutationObserver(() => {if (status.textContent === "Saved to collection") saved.resolve();});
   observer.observe(status, {childList: true});
   const view = mountJournal(h.window.document, drafts, f.mdbase);
   try {
@@ -80,7 +80,7 @@ test("an older uncertain entry does not replace the new page's truthful Saved st
     assert.match(h.window.document.getElementById("status")!.textContent!, /original save is unresolved/);
     view.newPage(); h.write("Later"); await saved.promise; await turn();
     assert.equal(drafts.get(first.id)!.savedBody, null); assert.equal(drafts.get(view.currentDraft().id)!.savedBody, "Later");
-    assert.equal(h.window.document.getElementById("status")!.textContent, "Saved");
+    assert.equal(h.window.document.getElementById("status")!.textContent, "Saved to collection");
     assert.match(h.window.document.getElementById("pending-details")!.textContent!, /Original save unresolved/);
     // The unresolved page may be sent again, but only ever as its one original record.
     const sent = create.mock.calls.map(call => call.arguments[0] as {id: string; body: string});

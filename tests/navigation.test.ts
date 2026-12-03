@@ -372,7 +372,7 @@ test("existing entries save without choosing a type in a collection with several
   let lease: Awaited<ReturnType<typeof f.records.records.open>> | null = null;
   try {
     window.document.getElementById("previous-day")!.click();
-    await until(() => window.document.getElementById("status")!.textContent === "Saved");
+    await until(() => window.document.getElementById("status")!.textContent === "Saved to collection");
     const page = window.document.getElementById("page") as HTMLTextAreaElement;
     assert.equal(page.value, "Existing page");
     assert.equal((window.document.getElementById("entry-type") as HTMLSelectElement).value, "");
@@ -380,7 +380,7 @@ test("existing entries save without choosing a type in a collection with several
     page.value = "Existing page edited"; page.dispatchEvent(new window.Event("input"));
     await until(() => lease!.session.getSnapshot().body === page.value);
     assert.equal((await lease.session.flush()).ok, true);
-    await until(() => window.document.getElementById("status")!.textContent === "Saved");
+    await until(() => window.document.getElementById("status")!.textContent === "Saved to collection");
     assert.equal(create.mock.callCount(), 0);
     assert.equal((await f.records.get(view.currentDraft().recordId!, {include: {body: true}})).body, page.value);
   } finally {lease?.release(); create.mock.restore(); view.dispose(); describe.mock.restore(); window.close(); await f.fixture.close();}

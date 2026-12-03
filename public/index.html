@@ -40,7 +40,10 @@
   </section>
 </main>
 <footer>
-  <button class="status" id="status-button" aria-live="polite" aria-label="Journal settings"><i class="dot" id="dot"></i><span id="status"></span></button>
+  <div class="save-status">
+    <button class="status" id="status-button" aria-live="polite" aria-label="Journal settings"><i class="dot" id="dot"></i><span id="status"></span></button>
+    <button id="sign-in-to-sync" type="button" hidden>Sign in to sync</button>
+  </div>
   <span class="hint">
     <span id="word-count" class="count" hidden></span>
     <button id="retry-button" hidden>Retry saving</button>
