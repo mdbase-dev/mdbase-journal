@@ -154,7 +154,7 @@ test("same collection under another account cannot acquire an original draft", a
     const other = new JournalData({...h.connection, scope: {...h.connection.scope, account: "another-account"}}, drafts);
     const get = mock.method(h.records, "get"), create = mock.method(h.records, "create");
     try {
-      await assert.rejects(other.open(draft.id, journalEntryTypes(catalog())[0]!), /original signed-in device/);
+      await assert.rejects(other.open(draft.id, journalEntryTypes(catalog())[0]!), /another account|original signed-in device/);
       assert.equal(get.mock.callCount(), 0); assert.equal(create.mock.callCount(), 0);
     } finally {get.mock.restore(); create.mock.restore(); other.release();}
   } finally {original.release(); h.close();}

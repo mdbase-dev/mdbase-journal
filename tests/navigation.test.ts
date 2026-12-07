@@ -170,7 +170,7 @@ test("date filtering across 10k entries uses local midnight and hides rows shado
   const f = await applicationFixture();
   const {window} = new JSDOM(html, {url: "https://journal.fixture/"});
   const {document} = window;
-  const drafts = new JournalDrafts(memoryStorage());
+  const drafts = new JournalDrafts(memoryStorage()); drafts.useAccount(f.connection.scope.account);
   const start = new Date(2025, 3, 6), end = new Date(2025, 3, 7);
   const recordId = "018e0000-0000-7000-8000-000000000050";
   const saved = (name: string, time: number, id = name) => ({id, created: new Date(time).toISOString(), createdMs: time, path: `journal/${name}.md`});
@@ -388,7 +388,7 @@ test("existing entries save without choosing a type in a collection with several
 
 test("a refused day lookup can still resume a local draft on the requested date", async () => {
   const h = await applicationFixture(), window = new JSDOM(html, {url: "https://journal.fixture/"}).window;
-  const drafts = new JournalDrafts(memoryStorage());
+  const drafts = new JournalDrafts(memoryStorage()); drafts.useAccount(h.connection.scope.account);
   const first = drafts.put({...drafts.blank(h.connection.id, new Date(2026, 0, 1, 12)), body: "First offline edit", finished: true});
   const second = drafts.put({...drafts.blank(h.connection.id, new Date(2026, 0, 2, 12)), body: "Second offline edit"});
   const lookup = mock.method(JournalData.prototype, "entries", async () => {throw new Error("offline");});

@@ -25,6 +25,9 @@ export interface JournalDraft {
   deletedElsewhere?: boolean;
   path: string | null;
   targetCollectionId: string | null;
+  /** Signed-in account the destination collection belongs to. Only that
+   * account is offered this draft; sign-out erases it. */
+  account?: string;
   recordId: string | null;
   savedBody: string | null;
   /** Native revision associated with savedBody, separate from the local text revision. */
@@ -64,6 +67,7 @@ function validDraft(value: unknown): value is JournalDraft {
       !textOrNull(value.recordId) || !textOrNull(value.savedBody) || typeof value.finished !== "boolean" || !Number.isFinite(value.touchedMs)) return false;
   if (value.legacyKey !== undefined && (typeof value.legacyKey !== "string" || !value.legacyKey.startsWith("journal.note.") || value.legacyKey.length > 1024 || value.createAttempt !== null || value.recordId !== null)) return false;
   if (value.reviewRequired !== undefined && typeof value.reviewRequired !== "boolean") return false;
+  if (value.account !== undefined && (typeof value.account !== "string" || !value.account || object(value.createAttempt) && value.createAttempt.account !== value.account)) return false;
   if (value.deletedElsewhere !== undefined && typeof value.deletedElsewhere !== "boolean") return false;
   if (value.savedRecordRevision !== undefined && typeof value.savedRecordRevision !== "string" ||
       value.pendingRecordRevision !== undefined && typeof value.pendingRecordRevision !== "string") return false;
@@ -87,8 +91,22 @@ export interface JournalPreferences {
   theme: "system" | "light" | "dark";
   entryTypes?: Record<string, string>;
 }
+/** Drafts tied to a collection or a signed-in account, as opposed to writing
+ * started before sign-in. Imported prototype copies stay local-only. */
+function accountBound(draft: JournalDraft): boolean {
+  if (draft.legacyKey && !draft.account) return false;
+  return !!(draft.account || draft.targetCollectionId || draft.createAttempt || draft.recordId);
+}
 export class JournalDrafts {
   private readonly pins = new Map<string, number>();
+  /** Whose drafts are visible: undefined applies no account filter (a build
+   * without sign-in), null hides every account's drafts (signed out or not
+   * known yet), and an account ID shows only that account's drafts. */
+  private visibleAccount: string | null | undefined = undefined;
+  get account(): string | null | undefined {return this.visibleAccount;}
+  private visible(draft: JournalDraft): boolean {
+    return this.visibleAccount === undefined || draft.account === undefined || draft.account === this.visibleAccount;
+  }
   private locked = false;
   // Metadata-only writes keep the same text revision.
   private lastBodyRevision: {body: string; revision: string} | null = null;
@@ -143,10 +161,10 @@ export class JournalDrafts {
     let bytes: string | null;
     try {bytes = this.storage.getItem(prefix + id);} catch {throw new DraftPersistenceError();}
     if (!bytes) return null;
-    if (previous?.bytes === bytes) return previous.draft.id === id ? previous : null;
+    if (previous?.bytes === bytes) return previous.draft.id === id && this.visible(previous.draft) ? previous : null;
     let data: unknown;
     try {data = JSON.parse(bytes);} catch {return null;}
-    if (!validDraft(data) || data.id !== id) return null;
+    if (!validDraft(data) || data.id !== id || !this.visible(data)) return null;
     return {bytes, draft: {...data, revision: this.revision(data.body)}};
   }
   get(id: string): JournalDraft | null {
@@ -164,7 +182,11 @@ export class JournalDrafts {
   private write(draft: JournalDraft, existing: JournalDraft | null): JournalDraft {
     if (!validDraft(draft)) throw new DraftPersistenceError();
     if (existing && existing.revision !== draft.revision) throw new DraftConflictError();
-    const next = {...draft, revision: this.revision(draft.body)};
+    const next: JournalDraft = {...draft, revision: this.revision(draft.body)};
+    // A draft bound to a collection belongs to the account that is signed in.
+    if (typeof this.visibleAccount === "string" && next.account === undefined && !next.legacyKey &&
+        (next.targetCollectionId || next.createAttempt)) next.account = this.visibleAccount;
+    if (!validDraft(next) || !this.visible(next)) throw new DraftPersistenceError();
     const bytes = JSON.stringify(next);
     try {
       this.bound(prefix + draft.id, bytes);
@@ -219,7 +241,7 @@ export class JournalDrafts {
       const value: unknown = JSON.parse(bytes);
       if (!object(value) || !validDraft(value.draft) || typeof value.requireExisting !== "boolean") throw new DraftPersistenceError();
       const {draft, requireExisting} = value;
-      if (collection && draft.targetCollectionId !== collection) continue;
+      if (!this.visible(draft) || collection && draft.targetCollectionId !== collection) continue;
       try {
         this.requireLock();
         const existing = this.get(draft.id);
@@ -250,6 +272,59 @@ export class JournalDrafts {
       removed++;
     }
     return removed;
+  }
+  /** Show only this account's drafts from now on, and erase any draft kept
+   * for another account or kept before drafts recorded their account. */
+  useAccount(account: string): number {
+    this.visibleAccount = null;
+    const removed = this.erase(draft => accountBound(draft) && draft.account !== account);
+    this.visibleAccount = account;
+    return removed;
+  }
+  /** Signed out, or not known yet: no account's drafts are offered. When the
+   * device is known to be signed out, drafts kept for an account are erased. */
+  hideAccounts(signedOut: boolean): number {
+    this.visibleAccount = null;
+    return signedOut ? this.erase(accountBound) : 0;
+  }
+  /** Drafts written before drafts recorded their account cannot be told apart
+   * from another account's. Erase them; writing started before sign-in stays. */
+  eraseUnscoped(): number {
+    return this.erase(draft => accountBound(draft) && draft.account === undefined);
+  }
+  /** Access to one collection was removed. Erase its drafts only. */
+  eraseCollection(collectionId: string): number {
+    return this.erase(draft => !(draft.legacyKey && !draft.account) && draft.targetCollectionId === collectionId);
+  }
+  /** Sign-out: erase every note Journal keeps in this browser, including
+   * pending input checkpoints and earlier prototype copies. Settings stay. */
+  eraseAll(): number {
+    this.visibleAccount = null;
+    return this.remove(key => key.startsWith(prefix) || key.startsWith(checkpointPrefix) || key.startsWith("journal.note."));
+  }
+  /** Erasure never waits for the origin lock: sign-out must finish even when
+   * locks or a peer tab are unavailable. It only removes keys. */
+  private erase(match: (draft: JournalDraft) => boolean): number {
+    return this.remove((key, bytes) => {
+      if (!key.startsWith(prefix) && !key.startsWith(checkpointPrefix)) return false;
+      let value: unknown;
+      try {value = JSON.parse(bytes);} catch {return false;}
+      const draft = key.startsWith(checkpointPrefix) && object(value) ? value.draft : value;
+      return validDraft(draft) && match(draft);
+    });
+  }
+  private remove(match: (key: string, bytes: string) => boolean): number {
+    const keys: string[] = [];
+    try {
+      for (let i = 0; i < this.storage.length; i++) {
+        const key = this.storage.key(i);
+        if (key?.startsWith("journal.") && match(key, this.storage.getItem(key) ?? "")) keys.push(key);
+      }
+      for (const key of keys) this.storage.removeItem(key);
+    } catch {throw new DraftPersistenceError();}
+    this.lastRead = null; this.listed = undefined;
+    for (const key of keys) if (this.storage.getItem(key) !== null) throw new DraftPersistenceError();
+    return keys.length;
   }
   /** Evict only old, finished, confirmed native copies, never unsaved
    * text, imported text, pinned SDK leases, or another application's storage. */

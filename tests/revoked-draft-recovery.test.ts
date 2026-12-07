@@ -9,7 +9,7 @@ import {applicationFixture, deferred, memoryStorage} from "./support.js";
 
 const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
 for (const seed of [17, 42]) {
-  test(`writing during revocation survives a collection switch and reload (seed ${seed})`, async t => {
+  test(`removal erases the collection's notes; writing after it survives a collection switch and reload (seed ${seed})`, async t => {
     const original = await applicationFixture();
     t.after(() => original.fixture.close());
     const other = await applicationFixture();
@@ -19,13 +19,21 @@ for (const seed of [17, 42]) {
     const view = mountJournal(window.document, drafts, original.mdbase);
     const controls = original.fixture.controls;
     const page = window.document.querySelector<HTMLTextAreaElement>("#page")!;
-    const id = view.currentDraft().id;
+    let id = view.currentDraft().id;
     let body = "";
     try {
+      page.value = "Written before access was removed";
+      page.dispatchEvent(new window.Event("input", {bubbles: true}));
+      await drafts.mutate(() => {});
+      const before = view.currentDraft().id;
+      assert.equal(drafts.get(before)?.body, "Written before access was removed");
       controls.setConnections([]);
       controls.publishSnapshot({...original.ready, status: "blocked", collections: [],
         removedScopeIds: [original.connection.id], problem: "installation_removed"});
       assert.match(window.document.getElementById("status")!.textContent!, /Access was removed/);
+      assert.equal(drafts.get(before), null);
+      assert.equal(page.value, "");
+      assert.equal([...Array(storage.length).keys()].some(i => storage.getItem(storage.key(i)!)?.includes("Written before access was removed")), false);
       let state = seed;
       for (let edit = 0; edit < 5; edit++) {
         state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
@@ -35,6 +43,7 @@ for (const seed of [17, 42]) {
         if (state & 1) await drafts.mutate(() => {});
       }
       await drafts.mutate(() => {});
+      id = view.currentDraft().id;
       controls.setConnections([other.connection]);
       controls.publishSnapshot(other.ready);
       assert.equal(view.currentDraft().targetCollectionId, other.connection.id);
@@ -72,7 +81,7 @@ async function until(check: () => boolean): Promise<void> {
 }
 
 for (const selected of ["older", "today", "none", "empty day"] as const) {
-  test(`reapproval after a cleared selection restores ${selected}`, async t => {
+  test(`reapproval after a cleared selection restores ${selected} from the collection`, async t => {
     const f = await applicationFixture();
     t.after(() => f.fixture.close());
     const drafts = new JournalDrafts(memoryStorage());
@@ -128,7 +137,8 @@ for (const selected of ["older", "today", "none", "empty day"] as const) {
       f.fixture.controls.publishSnapshot({...f.ready, status: "opening"});
       f.fixture.controls.publishSnapshot(f.ready);
       if (expected) {
-        await until(() => selected === "none" ? get.mock.callCount() > 0 : lease.mock.callCount() > 0);
+        // Removal erased the local copies: the entry is read from the collection again.
+        await until(() => get.mock.callCount() > 0 || lease.mock.callCount() > 0);
         const displayed = page.value;
         assert.equal(page.readOnly, true);
         assert.match(status()!, /loading/i);

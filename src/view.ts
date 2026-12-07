@@ -3,7 +3,7 @@ import {wordCounter} from "./word-count.js";
 import {dayBounds, entryButtonRenderer, visibleEntries, type PickerEntry} from "./entry-picker.js";
 import {describeDiagnostic, describeError, type Mdbase, type MdbaseSnapshot} from "@mdbase-dev/sdk";
 import type {MountCollectionUiOptions} from "@mdbase-dev/ui/collections";
-import {journalConnection} from "./application.js";
+import {accountOf, journalConnection} from "./application.js";
 import {DraftConflictError, DraftPersistenceError, hasDraftContent, JournalDrafts, notePath, type JournalDraft} from "./drafts.js";
 import {DELETED_ENTRY_NOTICE, JournalCatalogError, JournalData, type JournalEntry, type JournalEntryType} from "./journal-data.js";
 import {DraftOpens} from "./draft-opens.js";
@@ -98,9 +98,26 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
   let current = drafts.blank(observedCollectionId);
   const selectedDrafts = new Map<string, string>();
   let switchingTo: string | null = null;
-  let pendingRestore: {collectionId: string | null} | null = null;
+  // `recordId`: the saved entry that was open when access to its collection
+  // was removed. Reapproval reopens it from the collection.
+  let pendingRestore: {collectionId: string | null; recordId?: string} | null = null;
   let reopeningId: string | null = null;
-  try {
+  // Notes stay on this device while signed in. Only the signed-in account sees
+  // its drafts; sign-out erases them. `undefined`: not known yet.
+  let signedInAccount: string | null | undefined = undefined;
+  let awaitingAccount = false;
+  const erasedCollections = new Set<string>();
+  if (mdbase) {
+    const account = accountOf(mdbase.getSnapshot());
+    try {
+      // Drafts kept before they recorded their account belong to no one known.
+      drafts.eraseUnscoped();
+      if (account) drafts.useAccount(account); else drafts.hideAccounts(account === null);
+      signedInAccount = account;
+    } catch {problem = "Journal could not remove notes from an earlier sign-in. Reload to try again.";}
+    awaitingAccount = account === undefined;
+  }
+  function resumeEarlier(): void {
     const recovered = drafts.recoverInputs(observedCollectionId);
     if (recovered) {
       current = recovered.draft;
@@ -117,7 +134,8 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
       if (earlier) current = earlier.finished ? drafts.patch(earlier.id, {finished: false}) : earlier;
       unpersistedDraft = !earlier;
     }
-  } catch {problem = "Earlier notes could not be read on this device. Their text is still preserved.";}
+  }
+  try {resumeEarlier();} catch {problem = "Earlier notes could not be read on this device. Their text is still preserved.";}
   const entriesDialog = element<HTMLDialogElement>("entries"), entryDate = element<HTMLInputElement>("entry-date");
   const entryList = element("entry-list"), entryStatus = element("entries-status");
   const entryPagination = element("entry-pagination"), entryRange = element("entry-range");
@@ -318,6 +336,7 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     const countLabel = `${unresolved.length} note${unresolved.length === 1 ? "" : "s"} on this device${other ? `; ${other} waiting for another collection` : ""}${legacy ? `; ${legacy} earlier prototype note${legacy === 1 ? "" : "s"} preserved separately` : ""}`;
     setText(pending, countLabel);
     element("pending-row").toggleAttribute("hidden", !unresolved.length && !legacy && !memoryOnly);
+    element("sign-out-notice").toggleAttribute("hidden", typeof signedInAccount !== "string" || !unresolved.length && !memoryOnly);
     const openId = phase?.kind === "ready" ? phase.collectionId : null;
     const details = element("pending-details");
     if (unresolved.length || details.childElementCount) details.replaceChildren(...unresolved.map(draft => {
@@ -631,7 +650,8 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
   async function reopenToday(owned: JournalData): Promise<void> {
     const blankId = current.id, today = new Date();
     const bounds = dayBounds(today.getFullYear(), today.getMonth(), today.getDate());
-    const row = pickerEntries(bounds, drafts.list())[0];
+    const remembered = pendingRestore?.recordId;
+    const row: PickerEntry | undefined = (remembered ? entries.find(entry => entry.id === remembered) : undefined) ?? pickerEntries(bounds, drafts.list())[0];
     const earlier = row?.draft ?? (row ? await owned.resume(row) : null);
     await transaction(() => {
       if (disposed || data !== owned || !owned.connection.isCurrent() || current.id !== blankId ||
@@ -643,6 +663,55 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
       pendingRestore = null;
       save();
     });
+  }
+  /** Start again on a blank page. Erased text is not kept in memory either. */
+  function startBlank(collectionId: string | null): void {
+    input = null; checkpointKey = null; memoryOnly = false; conflicted = false; problem = null;
+    clearUndo(); edited.clear(); reopeningId = null;
+    current = drafts.blank(collectionId); unpersistedDraft = true;
+    renderPage();
+  }
+  /** Sign-out, here or in another tab, erases every note kept in this
+   * browser, including text not yet sent. Signing in shows only that
+   * account's notes, and erases notes kept for any other account. */
+  function followAccount(state: MdbaseSnapshot | null): void {
+    const account = state ? accountOf(state) : undefined;
+    if (account === undefined || account === signedInAccount) return;
+    try {
+      if (typeof signedInAccount === "string") {
+        drafts.eraseAll();
+        selectedDrafts.clear(); pendingRestore = null; erasedCollections.clear();
+        startBlank(null);
+      }
+      if (account === null) drafts.hideAccounts(true);
+      else drafts.useAccount(account);
+      signedInAccount = account;
+    } catch {
+      problem = "Journal could not remove notes from this browser. Close other Journal tabs and reload.";
+      return;
+    }
+    if (account && awaitingAccount && !input && !memoryOnly && unpersistedDraft && !hasDraftContent(current)) {
+      try {resumeEarlier(); renderPage();} catch {problem = "Earlier notes could not be read on this device. Their text is still preserved.";}
+    }
+    awaitingAccount = false;
+  }
+  /** Removed access to a collection erases that collection's notes only.
+   * Approving it again reopens the saved entry from the collection. */
+  function followRemovals(state: MdbaseSnapshot | null): void {
+    const listed = new Set(state?.collections.map(collection => collection.collectionId) ?? []);
+    const removed = new Set((state?.removedScopeIds ?? []).filter(id => !listed.has(id)));
+    for (const id of erasedCollections) if (!removed.has(id)) erasedCollections.delete(id);
+    for (const id of removed) {
+      if (erasedCollections.has(id)) continue;
+      const openRecord = !input && current.targetCollectionId === id ? current.recordId : null;
+      try {drafts.eraseCollection(id);} catch {problem = "Journal could not remove this collection's notes from this browser. Reload to try again."; continue;}
+      erasedCollections.add(id);
+      selectedDrafts.delete(id);
+      if (current.targetCollectionId === id) {
+        startBlank(id);
+        if (pendingRestore?.collectionId === id && openRecord) pendingRestore = {collectionId: id, recordId: openRecord};
+      }
+    }
   }
   let starting = false;
   function changed(): void {
@@ -756,6 +825,8 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
         loadTypes();
       }
     }
+    followAccount(currentSnapshot);
+    followRemovals(currentSnapshot);
     if (!memoryOnly && !input && selectionChanged && selectedId !== current.targetCollectionId) {
       clearUndo();
       try {
