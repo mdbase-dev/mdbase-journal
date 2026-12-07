@@ -103,6 +103,7 @@ export class JournalData {
     if (draft?.legacyKey) throw new Error("This earlier note needs its original save reviewed. Your text is still on this device.");
     if (this.disposed || !this.connection.isCurrent()) throw new Error("This collection has changed. Your text is still on this device.");
     if (draft?.targetCollectionId && draft.targetCollectionId !== this.connection.id) throw new Error("This note belongs to another collection.");
+    if (draft?.account !== undefined && draft.account !== this.connection.scope.account) throw new Error("This note belongs to another account.");
     const attempt = draft?.createAttempt;
     if (draft && attempt) {
       // Reapproval can change the installation for a confirmed record. An
@@ -189,7 +190,8 @@ export class JournalData {
   /** Read an existing entry, never re-create it or mint a capture identity. */
   async resume(entry: JournalEntry): Promise<JournalDraft> {
     this.ensure();
-    const local = this.drafts.list().find(draft => draft.targetCollectionId === this.connection.id && draft.recordId === entry.id);
+    const local = this.drafts.list().find(draft => draft.targetCollectionId === this.connection.id && draft.recordId === entry.id &&
+      (draft.account === undefined || draft.account === this.connection.scope.account));
     if (local) return local;
     const record = await this.connection.records.get(entry.id, {include: {body: true, document: true}, signal: this.caller.signal});
     this.ensure(); currentRecord(record, entry.id);
@@ -197,7 +199,7 @@ export class JournalData {
     const draft = await this.drafts.mutate(() => this.drafts.put({...this.drafts.blank(this.connection.id, new Date(entry.createdMs)), id: entry.id,
       created: entry.created, body: record.body!, savedBody: confirmed ? record.body! : null,
       savedRecordRevision: confirmed ? record.revision : undefined, pendingRecordRevision: confirmed ? undefined : record.revision,
-      path: record.path, recordId: record.id}));
+      path: record.path, recordId: record.id, account: this.connection.scope.account}));
     this.ensure();
     return this.drafts.get(draft.id)!;
   }
@@ -233,7 +235,9 @@ export class JournalData {
     let draft = this.drafts.get(id);
     if (!draft || !draft.path || !hasDraftContent(draft)) throw new Error("Write something before saving this page.");
     this.ensure(draft, !!draft.recordId);
-    if (!draft.targetCollectionId) draft = await this.drafts.mutate(() => this.drafts.patch(id, {targetCollectionId: this.connection.id}));
+    if (!draft.targetCollectionId || draft.account === undefined) {
+      draft = await this.drafts.mutate(() => this.drafts.patch(id, {targetCollectionId: this.connection.id, account: this.connection.scope.account}));
+    }
     if (!draft.recordId) {
       const restoring = !!draft.createAttempt;
       if (!draft.createAttempt) {

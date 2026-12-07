@@ -1,4 +1,4 @@
-import {createMdbase, type Mdbase, type MdbaseApplicationDeclaration, type MdbaseApplicationConnection} from "@mdbase-dev/sdk";
+import {createMdbase, type Mdbase, type MdbaseApplicationDeclaration, type MdbaseApplicationConnection, type MdbaseSnapshot} from "@mdbase-dev/sdk";
 import manifest from "../public/.well-known/mdbase-app.json";
 /** The actual per-environment SDK now declares staging publicly. Release
  * trust still fences each packet to its own environment; no retarget adapter. */
@@ -27,4 +27,10 @@ export function journalConnection(mdbase: Pick<Mdbase, "getSnapshot">): MdbaseAp
   if (connection.id !== phase.collectionId || connection.records.collection !== connection.id || connection.records.hello.collection !== connection.id ||
       connection.files !== connection.records.files || !connection.isCurrent()) return null;
   return connection;
+}
+/** The signed-in account whose notes this device may offer: an ID once
+ * paired, null when signed out, undefined while that is not known yet. */
+export function accountOf(snapshot: Pick<MdbaseSnapshot, "status" | "signIn">): string | null | undefined {
+  if (snapshot.status === "signed_out") return null;
+  return snapshot.signIn?.state === "paired" && snapshot.signIn.accountId ? snapshot.signIn.accountId : undefined;
 }

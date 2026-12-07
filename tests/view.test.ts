@@ -387,7 +387,7 @@ test("SDK selection notification during a storage failure cannot clear or repin 
   f.fixture.controls.publishSnapshot({...f.ready, status: "opening"});
   const view = mountJournal(h.window.document, drafts, f.mdbase); h.write("Original destination"); const before = view.currentDraft();
   storage.setItem = () => {throw new Error("quota");};
-  assert.doesNotThrow(() => f.fixture.controls.publishSnapshot(snapshot({selectedCollectionId: "other"})));
+  assert.doesNotThrow(() => f.fixture.controls.publishSnapshot(snapshot({status: "unselected", signIn: f.ready.signIn, selectedCollectionId: "other"})));
   f.fixture.controls.publishSnapshot(snapshot({status: "opening", selectedCollectionId: "other"}));
   assert.equal(h.window.document.getElementById("collection-switcher")!.hidden, true);
   assert.equal(h.page.readOnly, false);
@@ -435,18 +435,23 @@ test("an unapproved request cannot borrow the old ready client or move the page"
   view.dispose(); h.window.close(); f.close();
 });
 const pairedSignIn = (collectionId: string) => ({requestId: "fixture-request", installationId: "fixture-installation", deviceId: "fixture-device", appId: "journal.fixture", kind: "app-runtime" as const, verificationUri: "https://fixture.example/verify", state: "paired" as const, accountId: "fixture-account", collectionIds: [collectionId], createCollections: false, requestedCreateCollections: false});
-test("Sign out in settings goes through the SDK's signOut, never close, and keeps writing", async () => {
-  const f = await applicationFixture(), h = dom();
+test("Sign out in settings goes through the SDK's signOut, never close, and erases notes kept in this browser", async () => {
+  const f = await applicationFixture(), h = dom(), storage = memoryStorage();
   f.fixture.controls.publishSnapshot({...f.ready, status: "unselected", selectedCollectionId: null, signIn: pairedSignIn(f.connection.id),
     selection: {...f.ready.selection, state: "none", usable: null, requested: {collectionId: null, source: "none", approved: false, displayName: null}}});
-  const drafts = new JournalDrafts(memoryStorage()), view = mountJournal(h.window.document, drafts, f.mdbase); h.write("Retained");
+  const drafts = new JournalDrafts(storage), view = mountJournal(h.window.document, drafts, f.mdbase); h.write("Not sent yet");
   try {
+    await drafts.mutate(() => {});
     h.click("menu-button");
+    assert.equal(h.window.document.getElementById("sign-out-notice")!.hidden, false, "signed in with unsent text warns before sign-out");
     const signOut = await until(() => [...h.window.document.querySelectorAll<HTMLButtonElement>("#collection-panel button")].find(button => button.textContent === "Sign out"));
     signOut.click();
     await until(() => f.fixture.controls.observedActions().some(call => call.action === "signOut") || undefined);
     assert.equal(f.fixture.controls.observedActions().some(call => call.action === "close"), false);
-    assert.equal(view.currentDraft().body, "Retained");
+    await until(() => f.mdbase.getSnapshot().status === "signed_out" || undefined);
+    assert.equal(view.currentDraft().body, ""); assert.equal(h.page.value, "");
+    assert.deepEqual(Array.from({length: storage.length}, (_, i) => storage.key(i)).filter(key => key?.startsWith("journal.native.")), []);
+    assert.equal(h.window.document.getElementById("sign-out-notice")!.hidden, true);
   } finally {view.dispose(); h.window.close(); f.close();}
 });
 test("a durable peer-tab edit feeds the same ready native lease without losing either addition", async () => {
@@ -532,7 +537,7 @@ test("an unexpected failure during a connection change is not reported as lost t
   const logged = mock.method(console, "error", () => {});
   try {
     h.write("Kept text");
-    f.fixture.controls.publishSnapshot(snapshot());
+    f.fixture.controls.publishSnapshot(snapshot({status: "unselected", signIn: f.ready.signIn}));
     const broken = mock.method(records, "onStatus", () => {throw new Error("listener failed");});
     try {
       f.fixture.controls.publishSnapshot(f.ready);
