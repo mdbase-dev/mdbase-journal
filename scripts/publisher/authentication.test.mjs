@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { it } from 'node:test';
 import { archiveBytes, publicBytes, stagingArchive } from './authentication.mjs';
 const repository='mdbase-dev/mdbase-connect';
-const pin={version:'0.1.0-beta.1',sourceCommit:'a'.repeat(40),publication:{ref:'refs/heads/main'}};
+const pin={version:'0.1.0-beta.1',sourceCommit:'a'.repeat(40),publication:{repository,workflow:'.github/workflows/publish-sdk-npm.yml',ref:'refs/heads/main'}};
 const fixture=()=>{
  const bytes=Buffer.from('staging'),proof=Buffer.from('{}'),tag='sdk-v'+pin.version;
  const assets=[['sdk-staging.tgz',bytes],['sdk-staging.tgz.sigstore.json',proof]].map(([name,content],index)=>({
@@ -54,10 +54,10 @@ it('keeps the no-response refusal format after exhausted network retries',async(
 it('authenticates the SDK release API read without trusting mismatched metadata',async()=>{
  const seen=[];
  const fetchImpl=async(url,init)=>{seen.push([url,init.headers?.authorization]);return new Response(JSON.stringify({tag_name:'other'}),{status:200});};
- await assert.rejects(stagingArchive({version:'0.1.0-beta.1'},{fetchImpl,token:'t0'}),/exact SDK prerelease required/);
+ await assert.rejects(stagingArchive(pin,{fetchImpl,token:'t0'}),/exact SDK prerelease required/);
  assert.deepEqual(seen,[['https://api.github.com/repos/mdbase-dev/mdbase-connect/releases/tags/sdk-v0.1.0-beta.1','Bearer t0']]);
  seen.length=0;
- await assert.rejects(stagingArchive({version:'0.1.0-beta.1'},{fetchImpl,token:''}),/exact SDK prerelease required/);
+ await assert.rejects(stagingArchive(pin,{fetchImpl,token:''}),/exact SDK prerelease required/);
  assert.equal(seen[0][1],undefined);
 });
 for(const token of ['t0',''])it(`downloads and verifies both staging assets ${token?'with authentication':'anonymously'}`,async()=>{

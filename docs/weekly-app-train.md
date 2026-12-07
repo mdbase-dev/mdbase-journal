@@ -8,8 +8,9 @@ smoke, recovery, unchanged trust and live-proof limits.
 
 Ops `config/weekly-apps.json` enrolls Journal in its single continuous SDK repinner.
 It authenticates the published SDK provenance/integrity, preserves the original
-archive, copies the exact bundled protocol and updates production pin metadata
-and the npm lock through a normal PR. It cannot rotate trust, edit unrelated lock
+archive, moves the protocol and UI to the same verified release (see
+[Authenticated SDK intake](app-continuous-deployment.md#authenticated-sdk-intake))
+and updates production pin metadata and the npm lock through a normal PR. It cannot rotate trust, edit unrelated lock
 entries, bypass exact-head Journal CI, deploy a server or authorize a reset.
 `automation/sdk-repin` has one writer; the retired Journal-local writer and its
 parallel weekly native publication path are deleted.

@@ -88,8 +88,13 @@ test("consumer build retains original same-artifact Worker/native bytes and no p
     // The old drift failure must still reject changed installed bytes under the current pin.
     await writeFile(resolve(fixture.root,"node_modules/@mdbase-dev/sdk/dist/app-host/app-environment.js"),"// installed tampering\n");
     await assert.rejects(()=>buildApplication({writingOnly:true,env:{},output}),/Installed SDK drift: app-host\/app-environment\.js/);
-    const protocol=resolve(fixture.root,fixture.pin.bundledDependencies[0].member.slice("package/".length));
-    await writeFile(protocol,"changed protocol original");
+    // A legacy SDK's direct protocol is its bundled original; a unified one's is the npm release at the SDK's version.
+    const bundledProtocol=fixture.pin.bundledDependencies[0];
+    if(bundledProtocol)await writeFile(resolve(fixture.root,bundledProtocol.member.slice("package/".length)),"changed protocol original");
+    else{
+      const manifest=resolve(fixture.root,"package.json"),pkg=JSON.parse(await readFile(manifest,"utf8"));
+      pkg.dependencies["@mdbase-dev/connect-protocol"]="0.9.14";await writeFile(manifest,JSON.stringify(pkg));
+    }
     await assert.rejects(()=>buildApplication({writingOnly:true,env:{},output}),{code:"ERR_ASSERTION"});
   }finally{await fixture.close();await rm(output,{recursive:true,force:true});}
 });

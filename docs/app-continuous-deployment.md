@@ -11,10 +11,40 @@ A failed app holds only itself, never Server CD or another app.
 `deploy-journal.yml` replaces the native tag publisher and weekly native handoff.
 The local `sdk-repin.yml` and its owner-packet refusal are retired; ops' single
 continuous SDK repinner owns future archive/pin/lock PRs. SDK originals remain
-file-pinned, byte-identical to provenance-verified npm publications; the direct
-protocol comes unchanged from that SDK's bundled archive. The existing UI original
-is retained, with its frozen npm integrity and every installed member checked.
-No archived SDK is patched, repacked, relabelled or made newly authoritative.
+file-pinned, byte-identical to provenance-verified npm publications. The existing
+UI original is retained, with its frozen npm integrity and every installed member
+checked. No archived SDK is patched, repacked, relabelled or made newly
+authoritative.
+
+## Authenticated SDK intake
+
+The committed receipt (`vendor/sdk-production-<version>.json`) names the Connect
+workflow that signed the production original, and that selects the rules
+(`scripts/publisher/sdk-signer.mjs`):
+
+- **Legacy** `publish-sdk-npm.yml`, from `main` or `refs/tags/v<version>`. The
+  SDK bundles its protocol, and Journal's direct protocol is that bundled
+  original, vendored under `vendor/`. The committed 0.9.14 is legacy.
+- **Unified** `publish-npm.yml`, only from exactly `refs/tags/v<version>` and
+  only for a stable version. The package's `mdbaseRelease` must name a
+  `<version>-rc.N` candidate, and its `commit` must equal the npm provenance
+  commit. A unified SDK bundles nothing and depends on
+  `@mdbase-dev/connect-protocol` at its own version. Journal pins the protocol
+  and `@mdbase-dev/ui` at the SDK's version in `package.json`, and the UI
+  installs `@mdbase-dev/i18n` at that version through its peer. All three must
+  be locked at that version from the registry, signed by the same tag run and
+  commit with the same release record (`authenticateMember`), and installed
+  byte-for-byte from those registry originals. The staging original on
+  `sdk-v<version>` must be attested by the same workflow, tag and commit, and
+  every environment's SDK must take the protocol release from npm.
+
+`npm test` runs the offline intake (`sdkIntake`): the receipt and original, the
+frozen SDK lock entry, the installed SDK's name and version and, for a unified
+release, every member's pin, lock entry and installed version. The publisher
+(`npm run test:publisher`, `npm run build:ci`) adds the live npm and Sigstore
+checks. Ops opts Journal into the unified signer in `config/client-apps.json`
+(`"sdk_signer": "publish-npm.yml"`); its repin then writes the SDK original, the
+protocol and the UI at one release version and prunes the replaced originals.
 
 Before candidate dependency execution the workflow authenticates npm/Sigstore
 producer identity and the same producer's signed staging archive, then binds

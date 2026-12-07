@@ -59,7 +59,15 @@ export async function buildApplication({writingOnly=false,env=process.env,output
     : (await productionPin(root)).pin;
   const archive=resolve(root,"vendor",pin.artifact),bytes=await readFile(archive);
   assert.equal(bytes.length,pin.bytes);assert.equal(hash(bytes,"sha256"),pin.sha256);assert.equal(`sha512-${hash(bytes,"sha512","base64")}`,pin.sri);
-  if(originals){
+  // A unified SDK bundles no protocol: it and Journal's root take the protocol
+  // release from npm at the SDK's version. Publisher intake authenticated it
+  // and compares its installed bytes.
+  const sdkPackage=JSON.parse(execFileSync("tar",["-xOf",archive,"package/package.json"],{maxBuffer:16*1024*1024}));
+  if(!pin.protocol?.file&&!pin.bundledDependencies?.length){
+    const pkg=JSON.parse(await readFile(resolve(root,"package.json"),"utf8"));
+    assert.equal(sdkPackage.dependencies?.["@mdbase-dev/connect-protocol"],sdkPackage.version,"Unified SDK must depend on the protocol at its own version");
+    assert.equal(pkg.dependencies["@mdbase-dev/connect-protocol"],sdkPackage.version,"Direct protocol must be the SDK's release version");
+  }else if(originals){
     const protocol=await readFile(resolve(root,pin.protocol.file));
     assert.equal(hash(protocol,"sha256"),pin.protocol.sha256);assert.equal(`sha512-${hash(protocol,"sha512","base64")}`,pin.protocol.sri);
   }else{
