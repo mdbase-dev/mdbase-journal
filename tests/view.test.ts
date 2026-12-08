@@ -6,7 +6,7 @@ import {JSDOM} from "jsdom";
 import {draftRevision, JournalDrafts} from "../src/drafts.js";
 import {mountJournal} from "../src/view.js";
 import {createJournalApplication, journalConnection} from "../src/application.js";
-import {applicationFixture, catalog, deferred, memoryStorage, snapshot} from "./support.js";
+import {applicationFixture, catalog, deferred, ledgerSnapshot, memoryStorage, snapshot} from "./support.js";
 // Parse the actual writing surface; no old inline script or network executes.
 const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
 /** The shared collection UI renders with React, which commits asynchronously. */
@@ -94,8 +94,8 @@ test("the writing footer keeps offline, stalled and rejected writes visible unti
       ["outcome_unknown", "Can't confirm this change was saved yet. Keep your copy."],
     ] as const) {
       publish({...healthy, connection: "offline", state: "attention", attention: ["rejected"],
-        writes: {restored: true, saveState: "rejected", pending: [], rejected: [{...write,
-          problem: {code, message: code, recovery: "refresh"}}]}});
+        writes: ledgerSnapshot({deferred: true, restored: true, saveState: "rejected", pending: [], rejected: [{...write,
+          problem: {code, message: code, recovery: "refresh"}}]})});
       expectAlert(message);
     }
     Object.defineProperty(h.window.navigator, "onLine", {value: false});
