@@ -1,4 +1,4 @@
-import type {DescribeResult, MdbaseApplicationConnection} from "@mdbase-dev/sdk";
+import type {DescribeResult, MdbaseApplicationConnection, WriteLedgerSnapshot} from "@mdbase-dev/sdk";
 import {createTestMdbase, type ApplicationFixtureSnapshot} from "@mdbase-dev/sdk/testing";
 import {shareTestDocument} from "@mdbase-dev/ui/collections/testing";
 import {JSDOM} from "jsdom";
@@ -39,6 +39,12 @@ export async function applicationFixture({confirmed = true} = {}) {
   let active = true;
   const connection: MdbaseApplicationConnection = {...fixture.mdbase.connection(records.collection)!, isCurrent: () => active};
   return {replica, records, connection, fixture, mdbase, ready, retire: () => {active = false;}, close: () => {void fixture.close();}};
+}
+/** A hand-built write-ledger snapshot. `deferred` (SDK 0.9.22+: writes cannot
+ * reach the log now) defaults to false; the assertion keeps the fixture valid
+ * on SDK versions with and without that field. */
+export function ledgerSnapshot(fields: Omit<WriteLedgerSnapshot, "deferred"> & {deferred?: boolean}): WriteLedgerSnapshot {
+  return {deferred: false, ...fields} as WriteLedgerSnapshot;
 }
 export function deferred<T>() {
   let resolve!: (value: T) => void;
