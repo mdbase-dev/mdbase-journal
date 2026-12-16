@@ -34,7 +34,8 @@ const references =
   /(?:[\w@~.-]*\/)*[\w@~.-]+\.(?:m?js|css|json|webmanifest|wasm|woff2?|ttf|otf|png|svg|ico|webp|avif|jpe?g|gif)(?![\w.-])/g;
 const hasReferences = (path) => path === "/" || /\.(?:m?js|css|json|webmanifest)$/.test(path);
 const snapshotAssetLimit = 1024,
-  snapshotRequestLimit = 4096;
+  snapshotRequestLimit = 4096,
+  snapshotConcurrency = 8;
 export function referencedPaths(text, path) {
   const paths = new Set();
   for (const [reference] of text.matchAll(references)) {
@@ -164,15 +165,23 @@ export async function capturePrevious(options) {
       probes.length <= snapshotAssetLimit && seen.size <= snapshotRequestLimit,
       "previous deployment inventory bound",
     );
-    const path = queue.shift();
-    if (path === "/") {
-      probes.push(index.probe);
-      continue;
+    // About a thousand reads share one deadline, so one at a time is too slow
+    // when the edge is. Results are taken in queue order, so the inventory does
+    // not depend on timing.
+    const batch = queue.splice(0, snapshotConcurrency);
+    const results = await Promise.all(
+      batch.map((path) =>
+        path === "/"
+          ? { probe: index.probe, body: "" }
+          : fingerprint(alias, path, fetchImpl, deadline, true, !required.has(path)),
+      ),
+    );
+    for (const [i, path] of batch.entries()) {
+      const result = results[i];
+      if (!result) continue;
+      probes.push(result.probe);
+      if (hasReferences(path)) follow(result.body, path);
     }
-    const result = await fingerprint(alias, path, fetchImpl, deadline, true, !required.has(path));
-    if (!result) continue;
-    probes.push(result.probe);
-    if (hasReferences(path)) follow(result.body, path);
   }
   need(
     isDeepStrictEqual(index.probe, await fingerprint(alias, "/", fetchImpl, deadline)),
