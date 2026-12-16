@@ -376,7 +376,19 @@ jobs:
           set -euo pipefail
           node scripts/publisher/tool.mjs "$RUNNER_TEMP/journal-smoke-tool" smoke
           module=$(cat "$RUNNER_TEMP/journal-smoke-tool")
-          node "$(dirname "$module")/cli.js" install --with-deps chromium
+          cli="$(dirname "$module")/cli.js"
+          # An Ubuntu mirror that is mid-sync fails the package step (2026-12-16).
+          # The runner image already ships Chrome's libraries, so after three tries
+          # install the browser alone; the smoke below fails if it cannot launch.
+          installed=
+          for delay in 20 60 ''; do
+            if timeout 180 node "$cli" install --with-deps chromium; then installed=1; break; fi
+            if [[ -n $delay ]]; then sleep "$delay"; fi
+          done
+          if [[ -z $installed ]]; then
+            echo '::warning::browser system packages unavailable; installing the browser alone'
+            node "$cli" install chromium
+          fi
       - name: Fresh load, source entry asset, readiness and sign-in
         timeout-minutes: 3
         run: node scripts/publisher/smoke.mjs "$RUNNER_TEMP/journal-smoke-tool" "$RUNNER_TEMP/journal-smoke.json"
