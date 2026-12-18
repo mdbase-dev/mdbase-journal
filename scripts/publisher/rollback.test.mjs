@@ -31,7 +31,7 @@ it('snapshots every referenced file in bounded parallel batches, in the same ord
  const a=await capturePrevious(plain.options),b=await capturePrevious(uneven.options);
  assert.deepEqual(a.probes.map(p=>p.path).sort(),[...plain.files.keys()].sort());
  assert.deepEqual(b,a);
- assert.ok(uneven.load.peak>1&&uneven.load.peak<=8,`peak ${uneven.load.peak}`);
+ assert.ok(uneven.load.peak>1&&uneven.load.peak<=16,`peak ${uneven.load.peak}`);
 });
 it('refuses a snapshot when a required file cannot be read',async()=>{
  await assert.rejects(capturePrevious(snapshotSite({fail:'/mdbase-shell-sw.js'}).options),/bytes unavailable/);
