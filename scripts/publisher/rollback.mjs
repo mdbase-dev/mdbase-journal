@@ -35,7 +35,7 @@ const references =
 const hasReferences = (path) => path === "/" || /\.(?:m?js|css|json|webmanifest)$/.test(path);
 const snapshotAssetLimit = 1024,
   snapshotRequestLimit = 4096,
-  snapshotConcurrency = 8;
+  snapshotConcurrency = 16;
 export function referencedPaths(text, path) {
   const paths = new Set();
   for (const [reference] of text.matchAll(references)) {
@@ -299,8 +299,16 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       );
       process.exitCode = 1;
     } else throw Error("Unknown recovery command");
-  } catch {
-    console.error("Journal recovery operation failed");
+  } catch (error) {
+    // Only fixed refusal texts and timeout classes are printed, never a raw
+    // network or API message.
+    const message = String(error?.message ?? "");
+    const reason = message.startsWith("Journal recovery refusal: ")
+      ? message.slice("Journal recovery refusal: ".length)
+      : error?.name === "TimeoutError" || error?.name === "AbortError"
+        ? "timeout"
+        : "unexpected";
+    console.error(`Journal recovery operation failed: ${/^[A-Za-z -]{1,80}$/.test(reason) ? reason : "unexpected"}`);
     process.exitCode = 1;
   }
 }
