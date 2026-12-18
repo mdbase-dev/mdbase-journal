@@ -8,6 +8,12 @@ const origins = {
 const need = (ok, reason) => {
   if (!ok) throw Error(reason);
 };
+// A browser step that fails (usually a timeout) is reported by the step's own
+// bounded reason. The browser's message is never retained.
+const step = (reason, action) =>
+  action.catch(() => {
+    throw Error(reason);
+  });
 export function assertEntryAsset(url, source, target = "production") {
   const origin = origins[target];
   need(origin && /^[a-f0-9]{40}$/.test(source ?? ""), "invalid-source");
@@ -37,10 +43,13 @@ export async function smoke(chromium, source, target = "production") {
       // known CSP refusal is harmless. A readiness fence is always terminal.
       if (/readiness_fenced/i.test(message.text())) failures.add("readiness-fenced");
     });
-    const response = await page.goto(origins[target] + "/", {
-      waitUntil: "networkidle",
-      timeout: 90000,
-    });
+    const response = await step(
+      "entry-load-failed",
+      page.goto(origins[target] + "/", {
+        waitUntil: "networkidle",
+        timeout: 90000,
+      }),
+    );
     need(response?.status() === 200, "entry-unavailable");
     // Cloudflare injects its Insights beacon as a cross-origin module script, and
     // the shell registration script is a second same-origin module outside assets.
@@ -54,12 +63,15 @@ export async function smoke(chromium, source, target = "production") {
     );
     need(entries.length === 1, "entry-asset-required");
     assertEntryAsset(entries[0], source, target);
-    const entry = await context.request.get(entries[0]);
+    const entry = await step("entry-asset-unavailable", context.request.get(entries[0]));
     need(entry.ok() && (await entry.body()).length > 0, "entry-asset-unavailable");
-    await page.locator("#menu-button").click();
-    await page
-      .getByRole("button", { name: "Sign in", exact: true })
-      .waitFor({ state: "visible", timeout: 60000 });
+    await step("menu-unavailable", page.locator("#menu-button").click());
+    await step(
+      "sign-in-not-visible",
+      page
+        .getByRole("button", { name: "Sign in", exact: true })
+        .waitFor({ state: "visible", timeout: 60000 }),
+    );
     need(!/readiness_fenced/i.test(await page.locator("body").innerText()), "readiness-fenced");
     need(failures.size === 0, [...failures].sort().join(","));
     return { ok: true, source: source.slice(0, 12), signIn: true, cacheDisabled: true };

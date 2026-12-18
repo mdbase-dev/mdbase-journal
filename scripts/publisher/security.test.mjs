@@ -307,14 +307,14 @@ it("smoke checks a fresh source-bound entry and sign-in, ignores beacon CSP cons
       ),
     /invalid-source/,
   );
-  for (const options of [
-    { pageError: true },
-    { fence: true },
-    { missingSignIn: true },
-    { entrySource: "1".repeat(40) },
+  for (const [options, reason] of [
+    [{ pageError: true }, { message: "uncaught-page-error" }],
+    [{ fence: true }, { message: "readiness-fenced" }],
+    [{ missingSignIn: true }, { message: "sign-in-not-visible" }],
+    [{ entrySource: "1".repeat(40) }, { message: "entry-source-mismatch" }],
   ]) {
     const bad = browserDouble(options);
-    await assert.rejects(smoke(bad.chromium, source));
+    await assert.rejects(smoke(bad.chromium, source), reason);
     assert.ok(bad.events.includes("closed"));
   }
 });
