@@ -21,9 +21,9 @@
     "test:publisher": "node --test --test-concurrency=1 scripts/publisher/*.test.mjs tests/native-publish-bytes.test.mjs tests/native-hosting.test.mjs"
   },
   "dependencies": {
-    "@mdbase-dev/connect-protocol": "0.9.85",
-    "@mdbase-dev/sdk": "file:vendor/sdk-d0006a41-production-0.9.85.tgz",
-    "@mdbase-dev/ui": "0.9.85",
+    "@mdbase-dev/connect-protocol": "0.9.87",
+    "@mdbase-dev/sdk": "file:vendor/sdk-9d843ecf-production-0.9.87.tgz",
+    "@mdbase-dev/ui": "0.9.87",
     "react": "19.2.8",
     "react-dom": "19.2.8"
   },
