@@ -1,6 +1,6 @@
 import {editorLayout} from "./editor-layout.js";
 import {wordCounter} from "./word-count.js";
-import {dayBounds, entryButtonRenderer, visibleEntries, type PickerEntry} from "./entry-picker.js";
+import {dayBounds, entryButtonRenderer, onlyOnDevice, openingLine, visibleEntries, type PickerEntry} from "./entry-picker.js";
 import {describeDiagnostic, describeError, type Mdbase, type MdbaseSnapshot} from "@mdbase-dev/sdk";
 import type {MountCollectionUiOptions} from "@mdbase-dev/ui/collections";
 import {accountOf, journalConnection} from "./application.js";
@@ -19,6 +19,13 @@ import {
 export interface JournalView {dispose(): void; currentDraft(): JournalDraft; newPage(): void; undoNewPage(): void}
 const app = {name: "Journal"};
 const entriesPerPage = 50;
+const openingsAtOnce = 8;
+
+/** A page started today is stamped now. Another day has no "now": use noon. */
+function writingTime(year: number, month: number, day: number): Date {
+  const now = new Date();
+  return now.getFullYear() === year && now.getMonth() === month && now.getDate() === day ? now : new Date(year, month, day, 12);
+}
 
 function setText(node: HTMLElement, value: string): void {
   if (node.textContent !== value) node.textContent = value;
@@ -140,8 +147,15 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
   const entryList = element("entry-list"), entryStatus = element("entries-status");
   const entryPagination = element("entry-pagination"), entryRange = element("entry-range");
   const newerEntries = element<HTMLButtonElement>("newer-entries"), olderEntries = element<HTMLButtonElement>("older-entries");
-  const renderEntryButton = entryButtonRenderer(document);
-  let pageLabel: Intl.DateTimeFormat | undefined;
+  const writeDate = element("write-date"), todayButton = element<HTMLButtonElement>("today-button");
+  // First lines of saved entries, read only for the rows on show. A refresh
+  // keeps the entry object and moves its revision when the text changed.
+  const openings = new WeakMap<JournalEntry, {revision: string | undefined; text: string}>();
+  let readingOpenings: JournalData | null = null;
+  // Unreadable entries fall back to their file name until the sheet reopens.
+  let unreadable = new WeakSet<JournalEntry>();
+  const openingText = (entry: JournalEntry): string | null => unreadable.has(entry) ? entry.path.split("/").pop() || "Journal entry" : openings.get(entry)?.text ?? null;
+  const renderEntryButton = entryButtonRenderer(document, openingText);
   let entries: JournalEntry[] = [];
   let entryPage = 0;
   let entriesProblem: string | null = null;
@@ -206,9 +220,10 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     page.value = hidingOutgoingPage() ? "" : current.body;
     fit();
     document.body.classList.remove("quiet");
-    pageLabel ??= new Intl.DateTimeFormat(undefined, {weekday: "long", month: "long", day: "numeric", hour: "numeric", minute: "2-digit"});
     const created = new Date(current.createdMs);
-    element("when").textContent = Number.isNaN(created.getTime()) ? created.toString() : pageLabel.format(created);
+    element("when").textContent = Number.isNaN(created.getTime()) ? created.toString() :
+      new Intl.DateTimeFormat(undefined, {weekday: "long", month: "long", day: "numeric", hour: "numeric", minute: "2-digit",
+        ...created.getFullYear() === new Date().getFullYear() ? {} : {year: "numeric"}}).format(created);
   }
   let renderQueued = false;
   function scheduleRender(): void {
@@ -412,6 +427,7 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
   const wordCount = element("word-count");
   const newButton = element("new-button"), undoButton = element("undo-button");
   function renderWriting(): void {
+    todayButton.hidden = new Date(current.createdMs).toDateString() === new Date().toDateString();
     document.body.classList.toggle("typing", !!current.body.trim());
     document.body.classList.toggle("undo", !!undoId);
     const hideNew = !hasDraftContent(current) || !!current.deletedElsewhere;
@@ -450,9 +466,12 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     const earlier = drafts.get(id);
     if (!earlier) throw new DraftPersistenceError();
     if (hasDraftContent(current) && current.id !== id) drafts.patch(current.id, {finished: true, touchedMs: Date.now()});
+    // The document scrolls, not the page. Another entry opens at its start.
+    const another = current.id !== id;
     current = drafts.patch(id, {finished: false, touchedMs: Date.now()}); unpersistedDraft = false;
     clearUndo(); problem = null; pendingRestore = null;
     renderPage();
+    if (another) document.documentElement.scrollTop = 0;
   }
   function restoreDraft(id: string, onSelected?: () => void, canSelect?: () => boolean): Promise<void> {return transaction(() => {
     if (disposed || input || memoryOnly || canSelect && !canSelect()) return;
@@ -476,7 +495,8 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
       rows = pickerEntries(bounds, localDrafts ?? drafts.list());
     }
     catch {entriesProblem = "Earlier notes could not be read on this device.";}
-    const message = entriesProblem ?? (entriesLoading ? "Loading entries…" : rows.length ? "" : "No entries on this date. Start a page below.");
+    const message = entriesProblem ?? (entriesLoading ? "Loading entries…" : rows.length ? "" : entryDate.value ? "No entries on this date." : "No entries yet.");
+    setText(writeDate, entryDate.value ? "Write on this date" : "New page");
     if (entryStatus.textContent !== message) entryStatus.textContent = message;
     entryPage = Math.min(entryPage, Math.max(0, Math.ceil(rows.length / entriesPerPage) - 1));
     const first = entryPage * entriesPerPage, last = Math.min(first + entriesPerPage, rows.length);
@@ -486,10 +506,12 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     const range = rows.length > entriesPerPage ? `${first + 1}–${last} of ${rows.length}` : "";
     if (entryRange.textContent !== range) entryRange.textContent = range;
     const visible = rows.slice(first, last);
+    queueMicrotask(readOpenings);
     if (displayedMemoryOnly === memoryOnly && displayedRows.length === visible.length && visible.every((entry, i) => {
       const previous = displayedRows[i]!;
       return previous === entry || previous.id === entry.id && previous.path === entry.path && previous.created === entry.created && previous.createdMs === entry.createdMs &&
-        previous.draft?.body === entry.draft?.body && previous.draft?.deletedElsewhere === entry.draft?.deletedElsewhere;
+        previous.draft?.body === entry.draft?.body && previous.draft?.deletedElsewhere === entry.draft?.deletedElsewhere &&
+        onlyOnDevice(previous.draft) === onlyOnDevice(entry.draft);
     })) return;
     displayedRows = visible;
     displayedMemoryOnly = memoryOnly;
@@ -519,8 +541,32 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     if (!reuse) entryList.replaceChildren(...buttons);
     if (focusedId) (refocus ?? element("entries-title")).focus({preventScroll: true});
   }
+  /** Fill in the first line of each saved row on show, top first. Turning the
+   * page, filtering or closing the sheet redirects or ends the same pass. */
+  async function readOpenings(): Promise<void> {
+    const owned = data;
+    if (!owned || readingOpenings === owned) return;
+    readingOpenings = owned;
+    try {
+      while (!disposed && data === owned && entriesDialog.open) {
+        const batch = displayedRows.filter(entry => {
+          const known = openings.get(entry);
+          return !entry.draft && !unreadable.has(entry) && (!known || known.revision !== entry.revision);
+        }).slice(0, openingsAtOnce);
+        if (!batch.length) return;
+        await Promise.all(batch.map(async entry => {
+          const revision = entry.revision, body = await owned.preview(entry.id).catch(() => null);
+          if (body === null) unreadable.add(entry); else openings.set(entry, {revision, text: openingLine(body)});
+        }));
+        displayedRows.forEach((entry, i) => {
+          const button = entryList.children[i], text = entry.draft ? null : openingText(entry);
+          if (button && text !== null) setText(button.querySelector("small")!, text);
+        });
+      }
+    } finally {if (readingOpenings === owned) readingOpenings = null;}
+  }
   function browse(): void {
-    entryDate.value = ""; entryPage = 0; entriesProblem = null; entriesLoading = !!data;
+    entryDate.value = ""; entryPage = 0; entriesProblem = null; entriesLoading = !!data; unreadable = new WeakSet();
     if (!entriesDialog.open) entriesDialog.showModal();
     else entryList.scrollTop = 0;
     renderEntries();
@@ -545,16 +591,17 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     } catch {problem = "Keep this page open: Journal cannot preserve its text on this device."; render();}
   });}
   let navigatingDay = false;
-  async function adjacentDay(offset: number): Promise<void> {
+  /** Open a day's latest entry, or a blank page if it has none. */
+  async function openDay(dayFrom: (shown: Date) => Date): Promise<void> {
     if (navigatingDay || memoryOnly) return;
     const originalId = current.id, owned = data;
-    const date = new Date(current.createdMs);
-    date.setDate(date.getDate() + offset); date.setHours(12, 0, 0, 0);
+    const day = dayFrom(new Date(current.createdMs));
+    const date = writingTime(day.getFullYear(), day.getMonth(), day.getDate());
     const destination = dayBounds(date.getFullYear(), date.getMonth(), date.getDate());
     const stillCurrent = (): boolean => !disposed && !memoryOnly && data === owned && current.id === originalId && !entriesDialog.open;
+    const dayButtons = [element<HTMLButtonElement>("previous-day"), element<HTMLButtonElement>("next-day"), todayButton];
     navigatingDay = true;
-    element<HTMLButtonElement>("previous-day").disabled = true;
-    element<HTMLButtonElement>("next-day").disabled = true;
+    for (const button of dayButtons) button.disabled = true;
     try {
       if (owned) {
         try {
@@ -584,11 +631,12 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
       if (stillCurrent()) {problem = "This day could not be opened. Your current page is unchanged."; render();}
     } finally {
       navigatingDay = false;
-      element<HTMLButtonElement>("previous-day").disabled = false;
-      element<HTMLButtonElement>("next-day").disabled = false;
+      for (const button of dayButtons) button.disabled = false;
     }
   }
+  const adjacentDay = (offset: number) => openDay(shown => new Date(shown.getFullYear(), shown.getMonth(), shown.getDate() + offset, 12));
   listen(element("browse-button"), "click", () => browse());
+  listen(todayButton, "click", () => {void openDay(() => new Date());});
   listen(element("previous-day"), "click", () => {void adjacentDay(-1);});
   listen(element("next-day"), "click", () => {void adjacentDay(1);});
   listen(entryDate, "input", () => {
@@ -605,8 +653,9 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
   listen(newerEntries, "click", () => moveEntryPage(-1));
   listen(olderEntries, "click", () => moveEntryPage(1));
   listen(element("close-entries"), "click", closeEntries);
-  listen(element("write-date"), "click", () => {
-    startOnDate(entryDate.value ? new Date(`${entryDate.value}T12:00:00`) : new Date(), closeEntries);
+  listen(writeDate, "click", () => {
+    const [year, month, day] = entryDate.value.split("-").map(Number);
+    startOnDate(year && month && day ? writingTime(year, month - 1, day) : new Date(), closeEntries);
   });
   function save(updateView = render): void {
     const owned = data, selectedType = type ?? undefined, queue = opens;
@@ -1147,6 +1196,8 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
   }
   renderPage();
   if (mdbase) changed(); else render();
+  // Opening Journal is opening a page to write on: typing goes straight to it.
+  if (!document.activeElement || document.activeElement === document.body) page.focus({preventScroll: true});
   return {currentDraft: () => input ? {...current, revision: drafts.revision(current.body)} : current, newPage, undoNewPage, dispose() {
     if (disposed) return;
     disposed = true; caller.abort(); setupConflictController?.abort(); setupConflictController = null; clearUndo(); unlistenApp(); unlistenData?.(); unlistenStatus?.(); unlistenEntries?.(); opens?.dispose(); data?.release();

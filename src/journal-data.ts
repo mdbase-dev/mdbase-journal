@@ -2,7 +2,7 @@ import {isMdbaseError, revisionOf, uuidv7, type DescribeResult, type MdbaseAppli
 import {hasDraftContent, JournalDrafts, type JournalDraft} from "./drafts.js";
 export const JOURNAL_CONTRACT = Object.freeze({id: "journal.entry", version: "0.1.0", digest: "sha256:7e95bdf03621919fb0e722e5a29b48a68d7a4eaa3a94aea033d96ea2f7ec34cc"});
 export interface JournalEntryType {readonly name: string; readonly createdField: string}
-export interface JournalEntry {readonly id: string; readonly created: string; readonly createdMs: number; readonly path: string}
+export interface JournalEntry {readonly id: string; readonly created: string; readonly createdMs: number; readonly path: string; readonly revision?: string}
 // Within one fixed-width ISO format and offset, text order is instant order.
 // Leave ambiguous month ends to Date.parse, including the dates it normalizes. Most
 // history rows can then be sorted without converting dates the UI never reads.
@@ -10,7 +10,8 @@ const orderedTimestamp = /^\d{4}-(?:(?:0[1-9]|1[0-2])-(?:0[1-9]|1\d|2[0-8])|(?:0
 class HistoryEntry implements JournalEntry {
   private instant: number | undefined;
   private readonly zone: string | null;
-  constructor(readonly id: string, readonly created: string, readonly path: string, largePage: boolean) {
+  /** Follows edits in place, so a changed body never re-sorts history. */
+  constructor(readonly id: string, readonly created: string, readonly path: string, public revision: string, largePage: boolean) {
     this.zone = largePage && orderedTimestamp.test(created) ? (created.endsWith("Z") ? "Z" : created.slice(-6)) : null;
     if (this.zone === null) this.instant = Date.parse(created);
   }
@@ -137,9 +138,10 @@ export class JournalData {
         // in the same position, without retaining SDK records or note bodies.
         const prior = previous.source[count];
         if (prior && prior.id === record.id && prior.created === created && prior.path === record.path) {
+          prior.revision = record.revision;
           if (source !== previous.source) source.push(prior);
         } else {
-          const entry = new HistoryEntry(record.id, created, record.path, largePage);
+          const entry = new HistoryEntry(record.id, created, record.path, record.revision, largePage);
           if (!entry.valid) continue;
           if (source === previous.source) source = source.slice(0, count);
           source.push(entry);
@@ -186,6 +188,12 @@ export class JournalData {
       }
     });
     this.notify();
+  }
+  /** A saved entry's text for display only: no draft, lease or capture. */
+  async preview(id: string): Promise<string | null> {
+    this.ensure();
+    const record = await this.connection.records.find(id, {include: {body: true}, signal: this.caller.signal});
+    return typeof record?.body === "string" ? record.body : null;
   }
   /** Read an existing entry, never re-create it or mint a capture identity. */
   async resume(entry: JournalEntry): Promise<JournalDraft> {

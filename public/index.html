@@ -25,6 +25,7 @@
       <h1><button id="browse-button" aria-haspopup="dialog" aria-controls="entries"><span id="when"></span></button></h1>
       <button id="next-day" aria-label="Next day">›</button>
     </nav>
+    <button id="today-button" hidden>Today</button>
     <span id="collection-switcher" hidden></span>
   </div>
   <button id="menu-button" aria-haspopup="dialog" aria-controls="menu" aria-label="Journal settings">•••</button>
@@ -106,11 +107,11 @@
     <p id="entries-status" role="status"></p>
     <div id="entry-list"></div>
     <nav id="entry-pagination" class="actions" aria-label="Journal entry pages" hidden>
-      <button id="newer-entries" type="button">Newer entries</button>
+      <button id="newer-entries" type="button">Newer</button>
       <span id="entry-range" role="status"></span>
-      <button id="older-entries" type="button">Older entries</button>
+      <button id="older-entries" type="button">Older</button>
     </nav>
-    <div class="actions"><button id="write-date">Write on this date</button><button id="close-entries">Done</button></div>
+    <div class="actions"><button id="write-date">New page</button><button id="close-entries">Done</button></div>
   </div>
 </dialog>
 <script type="module" src="/journal.js"></script>
