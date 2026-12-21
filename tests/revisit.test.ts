@@ -4,6 +4,7 @@ import {readFileSync} from "node:fs";
 import {JSDOM} from "jsdom";
 import {JournalDrafts} from "../src/drafts.js";
 import {openingLine} from "../src/entry-picker.js";
+import {JournalData} from "../src/journal-data.js";
 import {mountJournal} from "../src/view.js";
 import {applicationFixture, memoryStorage} from "./support.js";
 const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
@@ -79,6 +80,42 @@ test("the entry list shows what saved entries say, follows edits and keeps no co
     await until(() => h.summaries()[1] === "Day 2", "the retried opening");
     assert.equal(reads.mock.callCount(), 14);
   } finally {view.dispose(); reads.mock.restore(); h.window.close(); f.close();}
+});
+
+test("a visible row keeps following edits after an unseen entry shifts the history", async () => {
+  const f = await applicationFixture(), h = host();
+  const add = (id: string, days: number, body: string) => f.records.settle(f.records.create({id, type, path: `journal/${days}.md`,
+    frontmatter: {created: daysAgo(days).toISOString()}, body}));
+  const shown = "f0000000-0000-4000-8000-000000000001", unseen = "10000000-0000-4000-8000-000000000002";
+  await add(shown, 2, "Original");
+  const listed = mock.method(JournalData.prototype, "entries"), reads = mock.method(f.records, "find");
+  const lastListing = async () => (await listed.mock.calls.at(-1)?.result)?.map(entry => entry.id);
+  const view = mountJournal(h.document, new JournalDrafts(memoryStorage()), f.mdbase);
+  try {
+    h.at("browse-button").click();
+    await until(() => h.summaries()[0] === "Original", "the opening");
+    const day = daysAgo(2), pad = (value: number) => String(value).padStart(2, "0"), date = h.at<HTMLInputElement>("entry-date");
+    date.value = `${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}`; date.dispatchEvent(new h.window.Event("input"));
+    const row = h.rows()[0]!; row.focus();
+    f.replica.editElsewhere(shown, {body: "Control"});
+    await until(() => h.summaries()[0] === "Control", "the edit before the shift");
+
+    await add(unseen, 1, "Hidden by the date");
+    for (const deadline = Date.now() + 15_000; (await lastListing())?.length !== 2;) {
+      assert(Date.now() < deadline, "the longer history"); await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    assert.deepEqual(h.summaries(), ["Control"]);
+    const before = reads.mock.callCount();
+    f.replica.editElsewhere(shown, {body: "New title"});
+    await until(() => h.summaries()[0] === "New title", "the edit after the shift");
+    assert.equal(reads.mock.callCount(), before + 1, "only the edited row is read");
+    assert.deepEqual(h.rows(), [row]); assert.equal(h.document.activeElement, row);
+
+    date.value = ""; date.dispatchEvent(new h.window.Event("input"));
+    assert.equal(h.summaries()[1], "New title", "a redrawn row keeps its known opening");
+    await until(() => h.summaries()[0] === "Hidden by the date", "the entry the date had hidden");
+    assert.equal(reads.mock.callCount(), before + 2);
+  } finally {view.dispose(); reads.mock.restore(); listed.mock.restore(); h.window.close(); f.close();}
 });
 
 test("the entry list marks text its collection has not confirmed, until it has", async () => {

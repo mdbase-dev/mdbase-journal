@@ -148,13 +148,13 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
   const entryPagination = element("entry-pagination"), entryRange = element("entry-range");
   const newerEntries = element<HTMLButtonElement>("newer-entries"), olderEntries = element<HTMLButtonElement>("older-entries");
   const writeDate = element("write-date"), todayButton = element<HTMLButtonElement>("today-button");
-  // First lines of saved entries, read only for the rows on show. A refresh
-  // keeps the entry object and moves its revision when the text changed.
-  const openings = new WeakMap<JournalEntry, {revision: string | undefined; text: string}>();
+  // First lines of saved entries by record ID, read only for the rows on show.
+  // A refresh can replace entry objects when their positions shift.
+  const openings = new Map<string, {revision: string | undefined; text: string}>();
   let readingOpenings: JournalData | null = null;
   // Unreadable entries fall back to their file name until the sheet reopens.
-  let unreadable = new WeakSet<JournalEntry>();
-  const openingText = (entry: JournalEntry): string | null => unreadable.has(entry) ? entry.path.split("/").pop() || "Journal entry" : openings.get(entry)?.text ?? null;
+  const unreadable = new Set<string>();
+  const openingText = (entry: JournalEntry): string | null => unreadable.has(entry.id) ? entry.path.split("/").pop() || "Journal entry" : openings.get(entry.id)?.text ?? null;
   const renderEntryButton = entryButtonRenderer(document, openingText);
   let entries: JournalEntry[] = [];
   let entryPage = 0;
@@ -507,13 +507,16 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     if (entryRange.textContent !== range) entryRange.textContent = range;
     const visible = rows.slice(first, last);
     queueMicrotask(readOpenings);
-    if (displayedMemoryOnly === memoryOnly && displayedRows.length === visible.length && visible.every((entry, i) => {
-      const previous = displayedRows[i]!;
+    // Rows that look the same stay mounted, but follow the current entries:
+    // a replaced entry object no longer receives revisions.
+    const mounted = displayedRows;
+    displayedRows = visible;
+    if (displayedMemoryOnly === memoryOnly && mounted.length === visible.length && visible.every((entry, i) => {
+      const previous = mounted[i]!;
       return previous === entry || previous.id === entry.id && previous.path === entry.path && previous.created === entry.created && previous.createdMs === entry.createdMs &&
         previous.draft?.body === entry.draft?.body && previous.draft?.deletedElsewhere === entry.draft?.deletedElsewhere &&
         onlyOnDevice(previous.draft) === onlyOnDevice(entry.draft);
     })) return;
-    displayedRows = visible;
     displayedMemoryOnly = memoryOnly;
     const focusedId = entryList.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.entryId : null;
     let refocus: HTMLButtonElement | undefined;
@@ -550,13 +553,14 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     try {
       while (!disposed && data === owned && entriesDialog.open) {
         const batch = displayedRows.filter(entry => {
-          const known = openings.get(entry);
-          return !entry.draft && !unreadable.has(entry) && (!known || known.revision !== entry.revision);
+          const known = openings.get(entry.id);
+          return !entry.draft && !unreadable.has(entry.id) && (!known || known.revision !== entry.revision);
         }).slice(0, openingsAtOnce);
         if (!batch.length) return;
         await Promise.all(batch.map(async entry => {
           const revision = entry.revision, body = await owned.preview(entry.id).catch(() => null);
-          if (body === null) unreadable.add(entry); else openings.set(entry, {revision, text: openingLine(body)});
+          if (data !== owned) return;
+          if (body === null) unreadable.add(entry.id); else openings.set(entry.id, {revision, text: openingLine(body)});
         }));
         displayedRows.forEach((entry, i) => {
           const button = entryList.children[i], text = entry.draft ? null : openingText(entry);
@@ -566,7 +570,7 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     } finally {if (readingOpenings === owned) readingOpenings = null;}
   }
   function browse(): void {
-    entryDate.value = ""; entryPage = 0; entriesProblem = null; entriesLoading = !!data; unreadable = new WeakSet();
+    entryDate.value = ""; entryPage = 0; entriesProblem = null; entriesLoading = !!data; unreadable.clear();
     if (!entriesDialog.open) entriesDialog.showModal();
     else entryList.scrollTop = 0;
     renderEntries();
@@ -808,7 +812,7 @@ export function mountJournal(document: Document, drafts: JournalDrafts, mdbase: 
     if (next !== data?.connection) {
       unlistenData?.(); unlistenData = null; unlistenStatus?.(); unlistenStatus = null; unlistenEntries?.(); unlistenEntries = null; refreshEntries = null;
       opens?.dispose(); opens = null; data?.release(); data = null; types = []; type = null; catalogProblem = null;
-      displayedMemoryOnly = null; entries = []; entriesProblem = null; entryPage = 0; entriesLoading = !!next && entriesDialog.open;
+      displayedMemoryOnly = null; entries = []; openings.clear(); unreadable.clear(); entriesProblem = null; entryPage = 0; entriesLoading = !!next && entriesDialog.open;
       if (next) {
         const owned = new JournalData(next, drafts); data = owned;
         let refreshing: Promise<void> | null = null, refreshAgain = false, historyLoaded = false;
