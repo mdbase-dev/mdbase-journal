@@ -50,24 +50,37 @@ export function visibleEntries(bounds: [number, number] | null, localDrafts: rea
   return rows;
 }
 
-export function entryButtonRenderer(document: Document) {
-  let entryLabel: Intl.DateTimeFormat | undefined;
-  const savedEntryText = new WeakMap<JournalEntry, {label: string; summary: string}>();
+/** The first written line, without the Markdown marks that open it. */
+export function openingLine(body: string): string {
+  const line = body.trimStart().slice(0, 200).split("\n", 1)[0]!.trim();
+  return line.replace(/^(?:#{1,6}|>|[-*+](?: \[[ xX]\])?|\d+[.)])\s+(?=\S)/, "") || "Empty page";
+}
+/** Text that has not been confirmed in its collection. Writing without a
+ * collection is all local, and the footer already says so. */
+export function onlyOnDevice(draft: JournalDraft | undefined): boolean {
+  return !!draft?.targetCollectionId && !draft.deletedElsewhere && draft.body !== draft.savedBody;
+}
+
+/** `opening` gives a saved entry's first line, or null until it has been read. */
+export function entryButtonRenderer(document: Document, opening: (entry: JournalEntry) => string | null) {
+  const format = {weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit"} as const;
+  let thisYear: Intl.DateTimeFormat | undefined, otherYears: Intl.DateTimeFormat | undefined;
+  const year = new Date().getFullYear();
+  const savedLabels = new WeakMap<JournalEntry, string>();
   return (button: HTMLButtonElement, entry: PickerEntry, reuse: boolean) => {
     const draft = entry.draft;
     if (!reuse) button.type = "button";
     button.dataset.entryId = entry.id;
-    entryLabel ??= new Intl.DateTimeFormat(undefined, {weekday: "short", month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit"});
-    // History refreshes retain unchanged entries. Keep their display text for
+    // History refreshes retain unchanged entries. Keep their date text for
     // revisits without keeping rows alive after history changes.
-    let text = draft ? undefined : savedEntryText.get(entry);
-    if (!text) {
-      const label = entryLabel.format(entry.createdMs);
-      const excerpt = draft?.body.trim().slice(0, 100).split("\n")[0] || entry.path.split("/").pop() || "Journal entry";
-      text = {label, summary: draft?.deletedElsewhere ? `Deleted elsewhere · ${excerpt}` : excerpt};
-      if (!draft) savedEntryText.set(entry, text);
+    let label = draft ? undefined : savedLabels.get(entry);
+    if (!label) {
+      label = (new Date(entry.createdMs).getFullYear() === year ? thisYear ??= new Intl.DateTimeFormat(undefined, format) :
+        otherYears ??= new Intl.DateTimeFormat(undefined, {...format, year: "numeric"})).format(entry.createdMs);
+      if (!draft) savedLabels.set(entry, label);
     }
-    const {label, summary} = text;
+    // A no-break space holds the line's height while the entry is read.
+    const summary = draft ? `${draft.deletedElsewhere ? "Deleted elsewhere · " : onlyOnDevice(draft) ? "On this device · " : ""}${openingLine(draft.body)}` : opening(entry) ?? "\u00a0";
     if (reuse) {
       button.firstChild!.nodeValue = label;
       button.lastElementChild!.firstChild!.nodeValue = summary;

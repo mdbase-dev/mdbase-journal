@@ -194,7 +194,7 @@ test("date filtering across 10k entries uses local midnight and hides rows shado
     document.getElementById("browse-button")!.click();
     date.value = "2025-04-06";
     date.dispatchEvent(new window.Event("input"));
-    for (let i = 0; i < 100 && summaries().length !== 3; i++) await new Promise(resolve => setTimeout(resolve, 5));
+    for (let i = 0; i < 100 && (summaries().length !== 3 || summaries().some(text => !text?.trim())); i++) await new Promise(resolve => setTimeout(resolve, 5));
     assert.deepEqual(summaries(), ["same-time.md", "Local copy", "midnight.md"]);
   } finally {view.dispose(); lookup.mock.restore(); window.close(); await f.fixture.close();}
 });
